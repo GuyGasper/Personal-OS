@@ -14,6 +14,9 @@ import urllib.request
 COMPONENTS = {"api": ("personal-os-api", "api"), "frontend": ("personal-os-frontend", "frontend")}
 SHA = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})")
 NAMESPACE = "personal-os"
+BUDGET_SECRET = "budget-plaid-credentials"
+BUDGET_KEYS = ("BUDGET_ENABLED", "BUDGET_API_TOKEN", "BUDGET_TOKEN_ENCRYPTION_KEY", "PLAID_CLIENT_ID",
+               "PLAID_SECRET", "PLAID_ENVIRONMENT")
 
 
 def release_images(path, source_sha, registry, namespace):
@@ -95,11 +98,24 @@ class Deployment:
             "items": [{"key": "DB_SSL_ROOT_CERT", "path": "root.crt"}]}}]
 
     @staticmethod
+    def add_budget_secret_refs(deployment, container_patch):
+        api = next(item for item in deployment["spec"]["template"]["spec"]["containers"] if item["name"] == "api")
+        for item in api.get("env", []):
+            if item["name"] in BUDGET_KEYS:
+                reference = item.get("valueFrom", {}).get("secretKeyRef", {})
+                if "value" in item or reference.get("name") != BUDGET_SECRET or reference.get("key") != item["name"]:
+                    raise ValueError("Remove conflicting budgeting environment overrides before using budget-plaid-credentials")
+        # A missing Secret leaves budgeting disabled; installation is separate from image promotion.
+        container_patch["env"].extend({"name": key, "valueFrom": {"secretKeyRef": {
+            "name": BUDGET_SECRET, "key": key, "optional": True}}} for key in BUDGET_KEYS)
+
+    @staticmethod
     def database_snapshot(deployment):
         pod = deployment["spec"]["template"]["spec"]
         api = next(item for item in pod["containers"] if item["name"] == "api")
         return {
             "env": [item for item in api.get("env", []) if item["name"] in {"JDBC_URL", "DB_USERNAME", "DB_PASSWORD"}],
+            "budgetEnv": [item for item in api.get("env", []) if item["name"] in BUDGET_KEYS],
             "envFrom": [item for item in api.get("envFrom", []) if item.get("secretRef", {}).get("name") == "database-credentials"],
             "volumeMounts": [item for item in api.get("volumeMounts", []) if item["mountPath"] == "/etc/database"],
             "volumes": [item for item in pod.get("volumes", []) if item["name"] == "database-ca"],
@@ -112,6 +128,8 @@ class Deployment:
         previous = {item["name"]: item for item in snapshot["env"]}
         container_patch["env"] = [previous.get(key, {"name": key, "$patch": "delete"})
                                   for key in ("JDBC_URL", "DB_USERNAME", "DB_PASSWORD")]
+        previous_budget = {item["name"]: item for item in snapshot["budgetEnv"]}
+        container_patch["env"].extend(previous_budget.get(key, {"name": key, "$patch": "delete"}) for key in BUDGET_KEYS)
         container_patch["envFrom"] = [item for item in api.get("envFrom", [])
                                       if item.get("secretRef", {}).get("name") != "database-credentials"] + snapshot["envFrom"]
         container_patch["volumeMounts"] = snapshot["volumeMounts"] or [{"mountPath": "/etc/database", "$patch": "delete"}]
@@ -127,8 +145,11 @@ class Deployment:
         container_patch = {"name": container, "image": desired}
         pod_patch = {"containers": [container_patch]}
         if (name, container) == COMPONENTS["api"]:
-            pod_patch["volumes"] = (self.database_patch(deployment, container_patch) if database_restore is None
-                                    else self.restore_database_patch(deployment, container_patch, database_restore))
+            if database_restore is None:
+                pod_patch["volumes"] = self.database_patch(deployment, container_patch)
+                self.add_budget_secret_refs(deployment, container_patch)
+            else:
+                pod_patch["volumes"] = self.restore_database_patch(deployment, container_patch, database_restore)
         patch = {
             "metadata": {"resourceVersion": deployment["metadata"]["resourceVersion"]},
             "spec": {"template": {"spec": pod_patch}},

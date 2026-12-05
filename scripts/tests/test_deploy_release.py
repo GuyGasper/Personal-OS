@@ -188,7 +188,10 @@ class DeployReleaseTest(unittest.TestCase):
         self.assertEqual(api["envFrom"], [])
         self.assertEqual(api["env"], [{"name": key, "valueFrom": {"secretKeyRef": {
             "name": "database-credentials", "key": key, "optional": False}}}
-            for key in ("JDBC_URL", "DB_USERNAME", "DB_PASSWORD")])
+            for key in ("JDBC_URL", "DB_USERNAME", "DB_PASSWORD")] + [
+            {"name": key, "valueFrom": {"secretKeyRef": {"name": "budget-plaid-credentials", "key": key, "optional": True}}}
+            for key in ("BUDGET_ENABLED", "BUDGET_API_TOKEN", "BUDGET_TOKEN_ENCRYPTION_KEY", "PLAID_CLIENT_ID",
+                        "PLAID_SECRET", "PLAID_ENVIRONMENT")])
         self.assertEqual(api["volumeMounts"], [{"name": "database-ca", "mountPath": "/etc/database", "readOnly": True}])
         self.assertEqual(pod["volumes"][0]["secret"]["items"], [{"key": "DB_SSL_ROOT_CERT", "path": "root.crt"}])
         self.assertNotIn("replicas", payload["spec"])
@@ -289,6 +292,20 @@ class DeployReleaseTest(unittest.TestCase):
         self.assertEqual(restored["envFrom"], api["envFrom"])
         self.assertEqual(restored["volumeMounts"], api["volumeMounts"])
         self.assertEqual(volumes, pod["volumes"])
+
+    def test_budget_secret_refs_reject_direct_overrides_and_survive_rollback(self):
+        document = self.client.get("personal-os-api")
+        api = document["spec"]["template"]["spec"]["containers"][0]
+        api["env"] = [{"name": "PLAID_SECRET", "value": "conflicting-override"}]
+        with self.assertRaisesRegex(ValueError, "conflicting budgeting"):
+            deploy.Deployment.add_budget_secret_refs(document, {"env": []})
+        api["env"] = [{"name": "BUDGET_ENABLED", "valueFrom": {"secretKeyRef": {
+            "name": "budget-plaid-credentials", "key": "BUDGET_ENABLED", "optional": True}}}]
+        snapshot = deploy.Deployment.database_snapshot(document)
+        restored = {}
+        deploy.Deployment.restore_database_patch(document, restored, snapshot)
+        self.assertIn(api["env"][0], restored["env"])
+        self.assertIn({"name": "PLAID_SECRET", "$patch": "delete"}, restored["env"])
 
 if __name__ == "__main__":
     unittest.main()

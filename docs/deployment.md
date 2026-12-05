@@ -83,6 +83,11 @@ creation time. An `always()` cleanup step removes that exact rule even if a
 previous step fails or the workflow is canceled while the runner remains alive.
 Temporary OCI config, API key, and kubeconfig files are removed afterward.
 
+The API promotion also installs optional references to the namespace-local
+`budget-plaid-credentials` Secret. An administrator creates that Secret
+separately after the budgeting release is running. See the
+[deployed Sandbox smoke check](../README.md#deployed-sandbox-smoke-check).
+
 OCI NSG rules have no expiry enforced by this workflow. If GitHub loses the runner
 or forcibly terminates it before cleanup, its rule may remain. The next deployment
 removes matching rules from this repository older than one hour, checking that

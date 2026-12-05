@@ -1,0 +1,304 @@
+package tech.personalos.budget;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+@Testcontainers
+@SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT, properties={
+        "budget.enabled=true", "budget.api-token=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "budget.encryption-key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "budget.plaid-client-id=client", "budget.plaid-secret=secret"})
+class BudgetDatabaseTest {
+    @Container
+    static final org.testcontainers.postgresql.PostgreSQLContainer database =
+            new org.testcontainers.postgresql.PostgreSQLContainer("postgres:16.15-bookworm")
+            .withDatabaseName("personal_os").withUsername("postgres").withPassword("test-admin-only")
+            .withInitScript("database-test-init.sql");
+    @DynamicPropertySource
+    static void databaseProperties(DynamicPropertyRegistry properties) {
+        properties.add("spring.datasource.url",database::getJdbcUrl);
+        properties.add("spring.datasource.username",()->"personal_os");
+        properties.add("spring.datasource.password",()->"local-personal-os-only");
+    }
+    @Autowired BudgetRepository repository;
+    @Autowired BudgetTokenCipher cipher;
+    @Autowired BudgetSettings settings;
+    @Autowired JdbcTemplate jdbc;
+    @LocalServerPort int port;
+    final JsonMapper json=JsonMapper.builder().build();
+    PlaidClient client;
+    PlaidService service;
+
+    @BeforeEach
+    void initialize() {
+        jdbc.update("DELETE FROM plaid_items");
+        jdbc.update("DELETE FROM budget_ledger_entries");
+        jdbc.update("DELETE FROM budget_rules");
+        jdbc.update("DELETE FROM budget_categories");
+        client=mock(PlaidClient.class); service=new PlaidService(settings,client,repository,cipher);
+        repository.saveItem("item","sandbox",cipher.encrypt("item","access-private"));
+        when(client.call(eq("/accounts/get"),anyMap())).thenReturn(json.readTree("""
+                {"accounts":[{"account_id":"account","name":"Checking","type":"depository",
+                "mask":"1234","balances":{"current":100.10,"available":null,"iso_currency_code":"USD"}}]}
+                """));
+    }
+    String transaction(String id,String amount,boolean pending,String category,String currency,String date) {
+        return """
+                {"transaction_id":"%s","account_id":"account","date":"%s","name":"Purchase",
+                 "amount":%s,"pending":%s,"iso_currency_code":"%s","personal_finance_category":{"primary":"%s"}}
+                """.formatted(id,date,amount,pending,currency,category);
+    }
+    JsonNode page(String added,String modified,String removed,String cursor,boolean more) {
+        return json.readTree("{\"added\":["+added+"],\"modified\":["+modified+"],\"removed\":["+removed+
+                "],\"next_cursor\":\""+cursor+"\",\"has_more\":"+more+"}");
+    }
+    @Test
+    void syncReconcilesPendingPostedModifiedAndRemovedWithAnAtomicCursor() {
+        when(client.call(eq("/transactions/sync"),anyMap())).thenReturn(
+                page(transaction("pending","12.34",true,"FOOD_AND_DRINK","USD","2026-12-01"),"","","c1",false),
+                page(transaction("posted","12.34",false,"FOOD_AND_DRINK","USD","2026-12-02"),"",
+                        "{\"transaction_id\":\"pending\"}","c2",true),
+                page("",transaction("posted","13.01",false,"FOOD_AND_DRINK","USD","2026-12-02"),"","c3",false));
+        service.sync("item"); service.sync("item");
+        assertEquals("c3",repository.item("item","sandbox").cursor());
+        assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM budget_transactions WHERE NOT removed",Integer.class));
+        assertEquals("13.0100",jdbc.queryForObject("SELECT amount::text FROM budget_transactions WHERE NOT removed",String.class));
+        assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM budget_ledger_entries",Integer.class));
+        assertNotNull(repository.items("sandbox").getFirst().lastSuccessAt());
+        assertEquals("100.1000",repository.accounts("sandbox").getFirst().currentBalance().toPlainString());
+        assertNull(repository.accounts("sandbox").getFirst().availableBalance());
+        assertFalse(jdbc.queryForObject("SELECT access_token FROM plaid_items",String.class).contains("access-private"));
+    }
+    @Test
+    void initialEmptyCursorRemainsRetryableUntilPlaidHasTransactions() {
+        when(client.call(eq("/transactions/sync"), anyMap())).thenReturn(
+                page("", "", "", "", false), page("", "", "", "ready", false));
+        assertFalse(service.sync("item").transactionsReady());
+        assertNull(repository.item("item", "sandbox").cursor());
+        assertTrue(service.sync("item").transactionsReady());
+        verify(client, times(2)).call(eq("/transactions/sync"), argThat(request -> !request.containsKey("cursor")));
+    }
+    @Test
+    void failedLaterPageAndMalformedResponsesLeaveThePreviousSnapshotIntact() {
+        when(client.call(eq("/transactions/sync"),anyMap()))
+                .thenReturn(page(transaction("old","2.50",false,"GENERAL_MERCHANDISE","USD","2026-12-01"),"","","saved",false));
+        service.sync("item");
+        when(client.call(eq("/transactions/sync"),anyMap())).thenReturn(
+                page(transaction("new","9.00",false,"GENERAL_MERCHANDISE","USD","2026-12-01"),"","","staged",true))
+                .thenThrow(new PlaidFailure("PLAID_UNAVAILABLE"));
+        assertThrows(PlaidFailure.class,()->service.sync("item"));
+        assertEquals("saved",repository.item("item","sandbox").cursor());
+        assertEquals(List.of("old"),jdbc.queryForList("SELECT id FROM budget_transactions",String.class));
+        reset(client);
+        when(client.call(eq("/accounts/get"),anyMap())).thenReturn(json.readTree("{\"accounts\":[]}"));
+        when(client.call(eq("/transactions/sync"),anyMap())).thenReturn(json.readTree("{\"next_cursor\":\"bad\",\"has_more\":false}"));
+        assertThrows(PlaidFailure.class,()->service.sync("item"));
+        assertEquals("saved",repository.item("item","sandbox").cursor());
+    }
+    @Test
+    void mutationRestartsAllPagesFromTheOriginalCursor() {
+        var cursors=new java.util.ArrayList<Object>();
+        when(client.call(eq("/transactions/sync"),anyMap())).thenAnswer(invocation -> {
+            Map<String,Object> request=invocation.getArgument(1); cursors.add(request.get("cursor"));
+            return switch(cursors.size()) {
+                case 1 -> page(transaction("discard","1",false,"FOOD_AND_DRINK","USD","2026-12-01"),"","","staged",true);
+                case 2 -> throw new PlaidFailure("TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION");
+                default -> page(transaction("keep","2",false,"FOOD_AND_DRINK","USD","2026-12-01"),"","","complete",false);
+            };
+        });
+        service.sync("item");
+        assertEquals(java.util.Arrays.asList(null,"staged",null),cursors);
+        assertEquals(List.of("keep"),jdbc.queryForList("SELECT id FROM budget_transactions",String.class));
+    }
+    @Test
+    void staleImporterAndConflictingIdsCannotOverwriteAnotherItem() {
+        var stale=repository.item("item","sandbox");
+        repository.saveItem("item","sandbox",cipher.encrypt("item","replacement"));
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                ()->repository.apply(stale,List.of(),List.of(),"stale"));
+        assertNull(repository.item("item","sandbox").cursor());
+        repository.saveItem("other","sandbox",cipher.encrypt("other","other-token"));
+        var account=new BudgetRepository.Account("shared","One",null,"depository",null,null,null,"USD",null);
+        repository.apply(repository.item("item","sandbox"),List.of(account),List.of(),"first");
+        assertThrows(PlaidFailure.class,()->repository.apply(repository.item("other","sandbox"),List.of(account),List.of(),"bad"));
+        assertNull(repository.item("other","sandbox").cursor());
+    }
+    @Test
+    void budgetHttpIsPrivateAndComputesExactPostedSpendingPerMonthAndCurrency() throws Exception {
+        var values=List.of(
+                transaction("debit","25.10",false,"FOOD_AND_DRINK","USD","2026-12-01"),
+                transaction("refund","-5.05",false,"FOOD_AND_DRINK","USD","2026-12-02"),
+                transaction("pending","50",true,"FOOD_AND_DRINK","USD","2026-12-03"),
+                transaction("transfer","200",false,"TRANSFER_OUT","USD","2026-12-04"),
+                transaction("income","-1000",false,"INCOME","USD","2026-12-05"),
+                transaction("euro","90",false,"FOOD_AND_DRINK","EUR","2026-12-01"),
+                transaction("previous","90",false,"FOOD_AND_DRINK","USD","2026-11-30"));
+        when(client.call(eq("/transactions/sync"),anyMap())).thenReturn(page(String.join(",",values),"","","done",false));
+        service.sync("item");
+        assertEquals(401,request("GET","/accounts",null,null).statusCode());
+        assertEquals(401,request("POST","/plaid/exchange","wrong","{}").statusCode());
+        var response=request("GET","/summary?month=2026-12",bearer(),null);
+        assertEquals(200,response.statusCode());
+        assertEquals("no-store",response.headers().firstValue("Cache-Control").orElseThrow());
+        var summary=json.readTree(response.body());
+        assertEquals(20.05,summary.path("spent").asDouble(),0.00001);
+        assertEquals(1,summary.path("categories").size());
+        assertFalse(request("GET","/plaid/items",bearer(),null).body().contains("access-private"));
+        assertFalse(request("GET","/accounts",bearer(),null).body().contains("access-private"));
+        var transactions=request("GET","/transactions?month=2026-12&limit=2",bearer(),null);
+        assertEquals(2,json.readTree(transactions.body()).path("transactions").size());
+        assertEquals(400,request("GET","/summary?month=2026-13",bearer(),null).statusCode());
+        assertEquals(400,request("GET","/summary?month=2026-12&currency=bogus",bearer(),null).statusCode());
+        assertEquals(400,request("GET","/transactions?month=2026-12&limit=201",bearer(),null).statusCode());
+        assertEquals(401, request("GET", "/transactions;ignored=x?month=2026-12", null, null).statusCode());
+        for (String amount:List.of("-1","0.00001","1000000000000000")) {
+            assertEquals(400, request("POST", "/transactions/manual", bearer(), """
+                    {"currency":"USD","amount":%s,"date":"2026-12-01","name":"Invalid"}
+                    """.formatted(amount)).statusCode());
+        }
+    }
+
+    @Test
+    void splitManualExpenseAndNetSettlementCountEightyDollarsWithoutEditingBankHistory() throws Exception {
+        importPage(transaction("pet-food", "60", false, "GENERAL_MERCHANDISE", "USD", "2026-12-01") + ","
+                + transaction("settlement", "20", false, "TRANSFER_OUT", "USD", "2026-12-04"), "", "", "initial");
+        String pets = category("Pets");
+        String household = category("Household");
+        String food = bankEntryId("pet-food");
+        String settlement = bankEntryId("settlement");
+        assertEquals(400, request("PUT", "/transactions/" + food + "/split", bearer(), """
+                {"parts":[{"amount":30,"categoryId":"%s"},{"amount":29,"excluded":true}]}
+                """.formatted(pets)).statusCode());
+        call(204, "PUT", "/transactions/" + food + "/split", """
+                {"parts":[{"amount":30,"categoryId":"%s"},{"amount":30,"excluded":true}]}
+                """.formatted(pets));
+        String manual = manual("50", household, "2026-12-02");
+        call(204, "PUT", "/transactions/" + settlement + "/classification", "{\"treatment\":\"SETTLEMENT\"}");
+        assertEquals(80, spent());
+        assertEquals(60, call(200, "GET", "/transactions/" + food, null).path("entry").path("amount").asInt());
+        assertTrue(call(200, "GET", "/transactions/" + manual, null).path("entry").path("accountId").isNull());
+        assertEquals(2, call(200, "GET", "/bank-transactions?month=2026-12", null).path("transactions").size());
+        call(204, "PUT", "/transactions/" + food + "/visibility", "{\"hidden\":true}");
+        assertEquals(50, spent());
+        assertEquals(2, call(200, "GET", "/transactions?month=2026-12", null).path("transactions").size());
+        assertEquals(3, call(200, "GET", "/transactions?month=2026-12&includeHidden=true", null).path("transactions").size());
+        call(204, "PUT", "/transactions/" + food + "/visibility", "{\"hidden\":false}");
+        call(200, "PATCH", "/categories/" + pets, "{\"name\":\"Pet supplies\",\"archived\":true}");
+        assertEquals("Pet supplies", call(200, "GET", "/summary?month=2026-12", null).path("categories").get(1).path("name").asText());
+        assertEquals(80, spent());
+        importPage("", transaction("pet-food", "61", false, "GENERAL_MERCHANDISE", "USD", "2026-12-01"), "", "corrected");
+        var corrected = call(200, "GET", "/transactions/" + food, null);
+        assertTrue(corrected.path("entry").path("splitNeedsReview").asBoolean());
+        assertEquals(pets, corrected.path("splits").get(0).path("categoryId").asText());
+        assertEquals(50, spent());
+    }
+
+    @Test
+    void manualMatchUsesPurchaseDateAndSurvivesASubsequentBankSync() throws Exception {
+        String household = category("Household");
+        String manual = manual("50", household, "2026-11-30");
+        importPage(transaction("payment", "50", false, "GENERAL_MERCHANDISE", "USD", "2026-12-04"), "", "", "initial");
+        String payment = bankEntryId("payment");
+        assertEquals(50, spent());
+        call(204, "PUT", "/transactions/manual/" + manual + "/match", "{\"bankEntryId\":\"" + payment + "\"}");
+        assertEquals(0, spent());
+        assertEquals(50, call(200, "GET", "/summary?month=2026-11", null).path("spent").asInt());
+        importPage("", transaction("payment", "50", false, "TRANSFER_OUT", "USD", "2026-12-05"), "", "edited");
+        assertEquals(manual, call(200, "GET", "/transactions/" + payment, null).path("entry").path("matchedManualId").asText());
+        importPage("", "", "{\"transaction_id\":\"payment\"}", "removed");
+        assertTrue(call(200, "GET", "/transactions/" + manual, null).path("entry").path("matchNeedsReview").asBoolean());
+        call(204, "DELETE", "/transactions/manual/" + manual + "/match", null);
+        assertTrue(call(200, "GET", "/transactions/" + manual, null).path("entry").path("matchedBankId").isNull());
+    }
+
+    @Test
+    void rulesCanBackfillButNeverOverwriteManualCategoriesOrRunForArchivedCategories() throws Exception {
+        importPage(transaction("a", "35", false, "GENERAL_MERCHANDISE", "USD", "2026-12-01") + ","
+                + transaction("b", "10", false, "GENERAL_MERCHANDISE", "USD", "2026-12-01"), "", "", "first");
+        String food = category("Groceries");
+        String household = category("Household");
+        String a = bankEntryId("a"), b = bankEntryId("b");
+        call(204, "PUT", "/transactions/" + a + "/classification",
+                "{\"treatment\":\"PERSONAL\",\"categoryId\":\"" + household + "\"}");
+        String rule = "{\"merchant\":\" PURCHASE \",\"categoryId\":\"" + food + "\",\"applyHistory\":true}";
+        assertEquals(1, call(200, "POST", "/rules/preview", rule).path("matchedTransactions").asInt());
+        assertTrue(call(200, "GET", "/transactions/" + b, null).path("entry").path("categoryId").isNull());
+        assertEquals(1, call(200, "PUT", "/rules", rule).path("matchedTransactions").asInt());
+        assertEquals(food, call(200, "GET", "/transactions/" + b, null).path("entry").path("categoryId").asText());
+        assertEquals(household, call(200, "GET", "/transactions/" + a, null).path("entry").path("categoryId").asText());
+        importPage(transaction("c", "9", false, "GENERAL_MERCHANDISE", "USD", "2026-12-02"), "", "", "second");
+        assertEquals(food, call(200, "GET", "/transactions/" + bankEntryId("c"), null).path("entry").path("categoryId").asText());
+        call(200, "PATCH", "/categories/" + food, "{\"archived\":true}");
+        importPage(transaction("d", "5", false, "GENERAL_MERCHANDISE", "USD", "2026-12-03"), "", "", "third");
+        assertEquals(1, call(200, "GET", "/transactions?month=2026-12&uncategorized=true", null).path("transactions").size());
+    }
+
+    void importPage(String added, String modified, String removed, String cursor) {
+        when(client.call(eq("/transactions/sync"), anyMap())).thenReturn(page(added, modified, removed, cursor, false));
+        service.sync("item");
+    }
+
+    String bankEntryId(String plaidId) {
+        return jdbc.queryForObject("SELECT id::text FROM budget_ledger_entries WHERE plaid_id=?", String.class, plaidId);
+    }
+
+    String category(String name) throws Exception {
+        return call(201, "POST", "/categories", "{\"name\":\"" + name + "\"}").path("id").asText();
+    }
+
+    String manual(String amount, String category, String date) throws Exception {
+        return call(201, "POST", "/transactions/manual", """
+                {"name":"Supplies","currency":"USD","amount":%s,"categoryId":"%s","date":"%s"}
+                """.formatted(amount, category, date)).path("entry").path("id").asText();
+    }
+
+    int spent() throws Exception { return call(200, "GET", "/summary?month=2026-12", null).path("spent").asInt(); }
+
+    JsonNode call(int status, String method, String path, String body) throws Exception {
+        var response = request(method, path, bearer(), body);
+        assertEquals(status, response.statusCode(), response.body());
+        return status == 204 ? null : json.readTree(response.body());
+    }
+    @Test
+    void createsLinkTokensForServerOwnedIdentityAndPersistsExchangesBeforeSync() {
+        when(client.call(eq("/link/token/create"),anyMap())).thenAnswer(i->{
+            Map<String,Object> body=i.getArgument(1);
+            assertEquals(Map.of("client_user_id","personal-os-owner"),body.get("user"));
+            assertEquals(List.of("transactions"),body.get("products"));
+            return json.readTree("{\"link_token\":\"link\",\"expiration\":\"2026-12-06T00:00:00Z\"}");
+        });
+        assertEquals("link",service.linkToken().linkToken());
+        when(client.call("/item/public_token/exchange",Map.of("public_token","public")))
+                .thenReturn(json.readTree("{\"item_id\":\"new-item\",\"access_token\":\"private\"}"));
+        assertEquals("new-item",service.exchange("public").id());
+        assertEquals("private",cipher.decrypt("new-item",repository.item("new-item","sandbox").encryptedToken()));
+        verify(client,never()).call(eq("/transactions/sync"),anyMap());
+    }
+    String bearer() { return "Bearer "+"b".repeat(32); }
+    HttpResponse<String> request(String method,String path,String token,String body) throws Exception {
+        var builder=HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+port+"/api/budget"+path));
+        if(token!=null) builder.header("Authorization",token);
+        if(body!=null) builder.header("Content-Type","application/json");
+        builder.method(method,body==null?HttpRequest.BodyPublishers.noBody():HttpRequest.BodyPublishers.ofString(body));
+        return HttpClient.newHttpClient().send(builder.build(),HttpResponse.BodyHandlers.ofString());
+    }
+}

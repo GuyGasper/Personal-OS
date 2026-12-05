@@ -4,7 +4,7 @@ A personal operating system for budgeting, running, and network calculations.
 
 The app provides a React + TypeScript workspace and a Java 21 / Spring Boot API.
 The Running (02) card opens a cumulative mileage graph with a selectable date window backed by
-imported Strava runs. Budgeting and Network remain planned. The API connects to private PostgreSQL with Flyway
+imported Strava runs. Budgeting has a private transaction ledger API, and the budgeting and network screens are planned. The API connects to private PostgreSQL with Flyway
 migrations. A single-athlete Strava backend now imports activity summaries through
 an opt-in hourly OKE job and serves private database-backed read endpoints.
 See [Strava setup and operations](docs/strava.md). The public running graph loads
@@ -82,6 +82,60 @@ is exposed; environment and management endpoints are disabled. The `ready` group
 also checks PostgreSQL; `live` remains independent of the database.
 `APP_VERSION` can override the API's default `0.1.0`.
 
+### Budgeting API
+
+The budgeting ledger is for one owner. It stores bank records separately from manual entries, categories, splits, and matches. All routes under `/api/budget` require `Authorization: Bearer <BUDGET_API_TOKEN>` once enabled and return `Cache-Control: no-store`.
+
+For a local Sandbox run, supply the following environment variables to the API. Docker Compose reads them from the shell or an ignored `.env` file.
+
+| Variable | Value |
+| --- | --- |
+| `BUDGET_ENABLED` | `true` to enable the routes. Off by default. |
+| `BUDGET_API_TOKEN` | Independent private token, at least 32 characters. Generate with `openssl rand -hex 32`. |
+| `BUDGET_TOKEN_ENCRYPTION_KEY` | Base64-encoded 32-byte key. Generate with `openssl rand -base64 32` and keep it with your server secrets. The same key decrypts tokens after a restart. |
+| `PLAID_CLIENT_ID`, `PLAID_SECRET` | Plaid credentials for the selected environment. |
+| `PLAID_ENVIRONMENT` | `sandbox` by default. `production` selects live Plaid. Each environment has its own ledger. |
+| `BUDGET_OWNER_ID` | Stable ID for Plaid Link. Defaults to `personal-os-owner`. |
+| `PLAID_REDIRECT_URI` | Optional registered return URI for OAuth Link flows. |
+
+A Link client can request a `linkToken` with `POST /api/budget/plaid/link-token`, launch Link, and send `{"publicToken":"..."}` to `POST /api/budget/plaid/exchange`. For API-only Sandbox testing, create a public token with Plaid's [Sandbox token endpoint](https://plaid.com/docs/api/sandbox/#sandboxpublic_tokencreate). Use an institution that supports Transactions and request the `transactions` product. `GET /api/budget/plaid/items` lists the saved connections. `POST /api/budget/plaid/items/{id}/sync` imports accounts and transactions. Run it again if the response reports `transactionsReady: false`. Sync is manual in this version. Use one Link connection per institution login and its selected accounts to avoid duplicate imports.
+
+The following paths are relative to `/api/budget`. Month parameters use `YYYY-MM`.
+
+| Route | Purpose |
+| --- | --- |
+| `GET /accounts` | Cached Plaid account details and balances |
+| `GET /bank-transactions?month=…` | Bank records, including pending transactions and records hidden from the personal ledger |
+| `GET /transactions?month=…` | Posted bank transactions and manual expenses. Supports `limit`, `offset`, `includeHidden`, and `uncategorized`. Returns local ledger IDs. |
+| `GET /transactions/{id}` | Ledger entry with its split parts and match status |
+| `POST /transactions/manual` | Create an expense using `date`, `name`, `amount`, `currency`, optional `categoryId`, and optional `note`. Edit or delete it with `PUT` or `DELETE /transactions/manual/{id}`. |
+| `PUT /transactions/{id}/classification` | Set `treatment` to `PERSONAL`, `SETTLEMENT`, `TRANSFER`, `INCOME`, or `DEFAULT`. Personal entries accept an optional `categoryId`. |
+| `PUT /transactions/{id}/visibility` | Set `hidden` to `true` or `false`. |
+| `PUT /transactions/{id}/split` | Supply `parts`, each with an `amount`, optional `categoryId`, and optional `excluded`. Parts must sum to the transaction amount. Send an empty array to remove the split. |
+| `PUT` or `DELETE /transactions/manual/{id}/match` | Link or unlink an equal amount and currency using the bank transaction's local `bankEntryId`. The manual purchase date and category determine spending. |
+| `GET` or `POST /categories` | List categories or create one with `name`. `PATCH /categories/{id}` accepts `name` and `archived`. |
+| `GET /rules`, `POST /rules/preview`, `PUT /rules` | List rules, preview historical matches, or save a rule with `merchant` and `categoryId`. Set `applyHistory: true` to update eligible imports. `DELETE /rules?merchant=…` stops applying that rule to future imports. |
+| `GET /summary?month=…&currency=USD` | Net personal spending by category and in total, excluding pending, hidden, settlement, transfer, income, and matched bank entries. Refunds in personal spending reduce the total. |
+
+Rules match the normalized merchant name or the bank's description when the merchant is unavailable. They leave manual choices and splits in place. If Plaid changes the amount or currency of a split transaction, the original parts remain visible and the split is flagged for review and left out of spending until corrected. If a matched bank payment changes or disappears, the manual expense stays in spending and the match is flagged for review.
+
+#### Deployed Sandbox smoke check
+
+Deploy the budgeting API and follow the [OKE credential setup](../OCI-Infrastructure/docs/personal-os.md#plaid-sandbox-on-the-personal-os-deployment) to enable Plaid Sandbox on the existing `personal-os` deployment. From a terminal with the production cluster context selected, forward the API to your machine:
+
+```bash
+kubectl --kubeconfig "$KUBECONFIG" --context "$KUBE_CONTEXT" -n personal-os \
+  port-forward --address 127.0.0.1 deployment/personal-os-api 18080:8080
+```
+
+In the shell holding `BUDGET_API_TOKEN`, `PLAID_CLIENT_ID`, and `PLAID_SECRET`, run:
+
+```bash
+python3 scripts/budget-sandbox-smoke.py
+```
+
+The script checks the deployed API's auth and Sandbox Link token before creating synthetic data with [Plaid's custom Sandbox account](https://plaid.com/docs/sandbox/user-custom/). It imports a $60 pet-food purchase and a $20 settlement, saves a $30 personal split and a $50 manual expense, then syncs again. It verifies the $80 increase in personal spending, the two unchanged bank records, and the saved ledger edits. Each run adds a new synthetic account and uniquely named entries to the Sandbox ledger, so run one check at a time. The script can use a different local port with `--base-url http://127.0.0.1:<port>`.
+
 ## Build and test
 
 ```bash
@@ -122,8 +176,7 @@ The normal pipeline patches these references and the CA mount with the API image
 Flyway creates and migrates the application-owned `personal_os` schema on startup.
 It preserves `public.infrastructure_restore_probe`, used by infrastructure backup
 checks. V1 initializes the schema and its migration history; V2 adds Strava
-activities and encrypted sync credentials. Budgeting and network feature tables
-will be added with their features. Application queries
+activities and encrypted sync credentials. V3 adds the budgeting ledger and encrypted Plaid access tokens. Application queries
 use this schema by default, with a pool capped at five connections per API replica.
 
 Add future migrations under `backend/src/main/resources/db/migration` using names

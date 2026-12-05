@@ -1,0 +1,15 @@
+# Use with compose.yaml for isolated browser tests, with or without compose.ci.yaml.
+services:
+  database:
+    ports: !reset []
+  personal-os-api:
+    ports: !override ["127.0.0.1::8080"]
+    environment:
+      BUDGET_ENABLED: "true"
+      BUDGET_API_TOKEN: ${PLAYWRIGHT_BUDGET_TEST_TOKEN:?Set a disposable browser test token}
+      BUDGET_TOKEN_ENCRYPTION_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+      PLAID_CLIENT_ID: test-client
+      PLAID_SECRET: test-secret
+      PLAID_ENVIRONMENT: sandbox
+  frontend:
+    ports: !override ["127.0.0.1::8080"]

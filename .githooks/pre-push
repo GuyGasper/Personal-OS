@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+snapshot=''
+cleanup() {
+  if [[ -n "$snapshot" ]] && ! rm -rf -- "$snapshot"; then
+    echo "Could not remove the temporary verification directory: $snapshot" >&2
+  fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+mapfile -t updates
+verified=()
+for update in "${updates[@]}"; do
+  read -r local_ref local_oid remote_ref remote_oid <<< "$update"
+  # Skip deletions and refs that do not point at application commits.
+  if [[ "$local_oid" =~ ^0+$ ]] || ! commit=$(git rev-parse --verify "$local_oid^{commit}" 2>/dev/null); then
+    continue
+  fi
+  already_verified=false
+  for previous in "${verified[@]}"; do
+    if [[ "$commit" == "$previous" ]]; then already_verified=true; break; fi
+  done
+  if "$already_verified"; then continue; fi
+
+  snapshot=$(mktemp -d "${TMPDIR:-/tmp}/personal-os-prepush.XXXXXXXX")
+  printf '\nVerifying %s (%s) before pushing %s.\n' "$local_ref" "${commit:0:12}" "$remote_ref"
+  git archive "$commit" | tar -x -C "$snapshot"
+  if [[ ! -f "$snapshot/scripts/verify-local.sh" ]]; then
+    echo 'This commit is missing scripts/verify-local.sh. Bring the verification setup into the branch before pushing it.' >&2
+    exit 1
+  fi
+  if ! bash "$snapshot/scripts/verify-local.sh" 2>&1 | tee "$snapshot/verify.log"; then
+    echo "Push blocked. See $snapshot/verify.log and any test reports in $snapshot." >&2
+    snapshot=''
+    exit 1
+  fi
+  cleanup
+  snapshot=''
+  verified+=("$commit")
+done

@@ -25,7 +25,7 @@ import tools.jackson.databind.json.JsonMapper;
 import static org.junit.jupiter.api.Assertions.*;
 
 @Testcontainers
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "budget.enabled=false")
 class ApplicationHttpTest {
     @Container
     static final PostgreSQLContainer database = new PostgreSQLContainer("postgres:16.15-bookworm")

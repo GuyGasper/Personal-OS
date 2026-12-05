@@ -139,6 +139,24 @@ The script checks the deployed API's auth and Sandbox Link token before creating
 
 ## Build and test
 
+On Windows, run these commands from Ubuntu WSL with Docker Desktop integration.
+Install the pre-push hook once per checkout:
+
+```bash
+bash scripts/install-git-hooks.sh
+```
+
+The hook checks the exact commits Git is pushing, including when you have
+uncommitted edits. It runs the API and PostgreSQL tests, deployment script tests,
+container builds and smoke checks, and desktop and mobile Playwright tests.
+A failure blocks the push and prints the path to the log and reports. It uses an
+isolated Compose project with dynamically assigned ports and disposable Plaid
+fixtures. Run the same checks on your current files with `bash scripts/verify-local.sh`.
+This requires Bash, Python 3, Docker, and a current Docker Compose release.
+CI still verifies native ARM64 images before publishing.
+
+To run the API or frontend build separately:
+
 ```bash
 mvn -B -ntp -f backend/pom.xml verify
 cd frontend

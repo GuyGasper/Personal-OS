@@ -20,15 +20,10 @@ jobs:
       API_IMAGE: personal-os-api:ci-${{ github.sha }}
       FRONTEND_IMAGE: personal-os-frontend:ci-${{ github.sha }}
       SOURCE_SHA: ${{ github.sha }}
-      COMPOSE_FILE: compose.yaml:compose.ci.yaml
+      COMPOSE_FILE: compose.yaml:compose.ci.yaml:compose.test.yaml
       COMPOSE_PROJECT_NAME: personal-os-ci
       CI: 'true'
-      # Disposable container test values. CI's budgeting tests do not call Plaid.
-      BUDGET_ENABLED: 'true'
-      BUDGET_API_TOKEN: 'budget-browser-test-fixture-token-123456'
-      BUDGET_TOKEN_ENCRYPTION_KEY: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='
-      PLAID_CLIENT_ID: 'test-client'
-      PLAID_SECRET: 'test-secret'
+      PLAYWRIGHT_BUDGET_TEST_TOKEN: 'budget-browser-test-fixture-token-123456'
     steps:
       - uses: actions/checkout@v7
         with:
@@ -64,11 +59,9 @@ jobs:
         run: npx playwright install --with-deps chromium
         working-directory: frontend
       - name: Test the React app against the containerized API
-        run: npm run test:e2e
-        working-directory: frontend
-        env:
-          PLAYWRIGHT_BASE_URL: http://127.0.0.1:8080
-          PLAYWRIGHT_BUDGET_TEST_TOKEN: ${{ env.BUDGET_API_TOKEN }}
+        run: |
+          export PLAYWRIGHT_BASE_URL="http://$(docker compose port frontend 8080)"
+          npm --prefix frontend run test:e2e
       - name: Export the images that passed verification
         if: ${{ inputs.export-images }}
         run: |

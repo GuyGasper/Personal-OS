@@ -4,12 +4,12 @@ A personal operating system for budgeting, running, and network calculations.
 
 The app provides a React + TypeScript workspace and a Java 21 / Spring Boot API.
 The Running (02) card opens a cumulative mileage graph with a selectable date window backed by
-imported Strava runs. Budgeting has a private transaction ledger API, and the budgeting and network screens are planned. The API connects to private PostgreSQL with Flyway
+imported Strava runs. The Budgeting (01) card opens a private ledger with monthly transactions and spending. The network screen is planned. The API connects to private PostgreSQL with Flyway
 migrations. A single-athlete Strava backend now imports activity summaries through
 an opt-in hourly OKE job and serves private database-backed read endpoints.
 See [Strava setup and operations](docs/strava.md). The public running graph loads
 automatically from stored daily mileage. Detailed activities and sync status remain
-protected by a server-configured token; application login is still planned.
+protected by a server-configured token. Budgeting uses a separate owner sign-in.
 
 ## Layout and request flow
 
@@ -84,7 +84,7 @@ also checks PostgreSQL; `live` remains independent of the database.
 
 ### Budgeting API
 
-The budgeting ledger is for one owner. It stores bank records separately from manual entries, categories, splits, and matches. All routes under `/api/budget` require `Authorization: Bearer <BUDGET_API_TOKEN>` once enabled and return `Cache-Control: no-store`.
+The budgeting ledger is for one owner. It stores bank records separately from manual entries, categories, splits, and matches. Open `/budgeting` and enter your existing budgeting access token to sign in. The browser uses a 12-hour HTTPS session cookie, and sign-out revokes that session. Scripts can continue to use `Authorization: Bearer <BUDGET_API_TOKEN>` for the ledger routes. Budgeting responses use `Cache-Control: no-store`.
 
 For a local Sandbox run, supply the following environment variables to the API. Docker Compose reads them from the shell or an ignored `.env` file.
 
@@ -104,6 +104,7 @@ The following paths are relative to `/api/budget`. Month parameters use `YYYY-MM
 
 | Route | Purpose |
 | --- | --- |
+| `GET`, `POST`, or `DELETE /session` | Read the browser session, start one with the owner bearer token, or sign out. The browser sends `X-Budget-Request: 1` for session changes and other cookie-authenticated writes. |
 | `GET /accounts` | Cached Plaid account details and balances |
 | `GET /bank-transactions?month=…` | Bank records, including pending transactions and records hidden from the personal ledger |
 | `GET /transactions?month=…` | Posted bank transactions and manual expenses. Supports `limit`, `offset`, `includeHidden`, and `uncategorized`. Returns local ledger IDs. |
@@ -176,7 +177,7 @@ The normal pipeline patches these references and the CA mount with the API image
 Flyway creates and migrates the application-owned `personal_os` schema on startup.
 It preserves `public.infrastructure_restore_probe`, used by infrastructure backup
 checks. V1 initializes the schema and its migration history; V2 adds Strava
-activities and encrypted sync credentials. V3 adds the budgeting ledger and encrypted Plaid access tokens. Application queries
+activities and encrypted sync credentials. V3 adds the budgeting ledger and encrypted Plaid access tokens. V4 adds browser sessions for Budgeting. Application queries
 use this schema by default, with a pool capped at five connections per API replica.
 
 Add future migrations under `backend/src/main/resources/db/migration` using names

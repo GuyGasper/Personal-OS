@@ -1,0 +1,76 @@
+.module-budgeting { display: block; transition: border-color .15s, box-shadow .15s; }
+.module-budgeting:hover { border-color: #8da081; box-shadow: 0 4px 20px #436b4610; }
+.budget-page { padding-bottom: 56px; }
+.budget-hero { padding-bottom: 36px; }
+.budget-hero h1 { margin-top: 0; }
+
+.budget-toolbar, .budget-session {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.budget-toolbar { margin-bottom: 18px; }
+.budget-toolbar label { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; font-size: 13px; font-weight: 600; }
+.budget-badge { padding: 6px 10px; border-radius: 20px; background: #edf2e5; color: #48603b; font-size: 11px; }
+.budget-session .text-button { font-size: 13px; }
+
+.budget-card { min-width: 0; padding: 24px; border: 1px solid #dfe5d9; border-radius: 12px; background: #fffefb; }
+.budget-card h2 { font-family: Manrope, sans-serif; font-size: 20px; letter-spacing: -.55px; line-height: 1.3; }
+.budget-access { max-width: 470px; display: grid; gap: 12px; }
+.budget-access > p, .budget-notice > p, .budget-muted { font-size: 13px; color: #566653; line-height: 1.6; }
+.budget-access label { margin-top: 7px; font-size: 13px; font-weight: 650; }
+.budget-access input, .budget-toolbar input {
+  min-width: 0;
+  padding: 9px 12px;
+  border: 1px solid #b8c5b1;
+  border-radius: 8px;
+  background: #fffefb;
+  color: inherit;
+  font: inherit;
+}
+.budget-access input:focus-visible, .budget-toolbar input:focus-visible { outline: 2px solid #417b5a; outline-offset: 3px; }
+.budget-access .primary-button { justify-self: start; margin-top: 4px; }
+.budget-notice .budget-secondary { margin-top: 12px; }
+.budget-page .budget-error { color: #853722; font-size: 13px; line-height: 1.6; }
+.budget-toolbar + .budget-error { margin-bottom: 10px; }
+.budget-page button:disabled { opacity: .55; cursor: default; }
+
+.budget-layout { display: grid; grid-template-columns: minmax(240px, .83fr) minmax(0, 2fr); align-items: start; gap: 16px; }
+.budget-total { font: 700 clamp(26px, 3.1vw, 38px) Manrope, sans-serif; margin: 14px 0 2px; overflow-wrap: anywhere; }
+.budget-total span { font: 500 12px 'DM Sans', sans-serif; color: #566653; }
+.budget-categories { border-top: 1px solid #e6ebe1; margin: 17px 0 0; padding-top: 8px; }
+.budget-categories div { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 7px 0; font-size: 13px; }
+.budget-categories dt { overflow-wrap: anywhere; }
+.budget-categories dd { margin: 0; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.budget-ledger > .budget-muted { margin-top: 7px; }
+.budget-entries { list-style: none; margin: 16px 0 0; padding: 0; }
+.budget-entry {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) minmax(72px, auto) max-content;
+  align-items: baseline;
+  gap: 12px;
+  padding: 12px 0;
+  border-top: 1px solid #e6ebe1;
+  font-size: 13px;
+}
+.budget-entry time, .budget-entry-description span, .budget-entry-label { color: #566653; font-size: 12px; }
+.budget-entry-description { display: grid; gap: 3px; overflow-wrap: anywhere; }
+.budget-entry-label { justify-self: start; overflow-wrap: anywhere; }
+.budget-entry-amount { justify-self: end; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.budget-pagination { display: flex; justify-content: space-between; gap: 10px; margin-top: 10px; }
+.budget-secondary { border: 1px solid #b8c5b1; border-radius: 8px; background: #fffefb; color: #36543a; cursor: pointer; padding: 7px 10px; font-size: 12px; }
+
+@media (max-width: 850px) {
+  .budget-layout { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 520px) {
+  .budget-card { padding: 16px; }
+  .budget-entry { grid-template-columns: minmax(0, 1fr) max-content; align-items: start; column-gap: 8px; row-gap: 3px; }
+  .budget-entry time { grid-column: 1; grid-row: 1; }
+  .budget-entry-description { grid-column: 1; grid-row: 2; }
+  .budget-entry-label { grid-column: 2; grid-row: 1; justify-self: end; text-align: right; }
+  .budget-entry-amount { grid-column: 2; grid-row: 2; }
+}

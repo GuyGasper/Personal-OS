@@ -178,6 +178,46 @@ class BudgetDatabaseTest {
     }
 
     @Test
+    void browserSessionsProtectLedgerRulesExpireAndCanBeRevoked() throws Exception {
+        jdbc.update("DELETE FROM budget_sessions");
+        var browserHeader = Map.of("X-Budget-Request", "1", "Sec-Fetch-Site", "same-origin");
+        assertEquals(401, requestHeaders("GET", "/session", Map.of(), null).statusCode());
+        assertEquals(401, request("GET", "/session", bearer(), null).statusCode());
+        assertEquals(403, request("POST", "/session", bearer(), null).statusCode());
+        assertEquals(401, requestHeaders("POST", "/session", browserHeader, null).statusCode());
+
+        var login = requestHeaders("POST", "/session", Map.of("Authorization", bearer(), "X-Budget-Request", "1"), null);
+        assertEquals(200, login.statusCode());
+        assertEquals("sandbox", json.readTree(login.body()).path("environment").asText());
+        assertEquals("no-store", login.headers().firstValue("Cache-Control").orElseThrow());
+        String cookie = login.headers().firstValue("Set-Cookie").orElseThrow();
+        assertTrue(cookie.startsWith("__Host-personal-os-budget="));
+        assertTrue(cookie.contains("Path=/"));
+        assertTrue(cookie.contains("Secure"));
+        assertTrue(cookie.contains("HttpOnly"));
+        assertTrue(cookie.contains("SameSite=Strict"));
+        assertFalse(cookie.contains(bearer().substring(7)));
+        String browserCookie = cookie.split(";", 2)[0];
+        var headers = Map.of("Cookie", browserCookie);
+        assertEquals(200, requestHeaders("GET", "/session", headers, null).statusCode());
+        assertEquals(200, requestHeaders("GET", "/summary?month=2026-12", headers, null).statusCode());
+        assertEquals(403, requestHeaders("POST", "/categories", headers, "{\"name\":\"Blocked\"}").statusCode());
+        assertEquals(403, requestHeaders("POST", "/categories",
+                Map.of("Cookie", browserCookie, "X-Budget-Request", "1", "Sec-Fetch-Site", "same-site"),
+                "{\"name\":\"Blocked\"}").statusCode());
+        var logout = requestHeaders("DELETE", "/session", Map.of("Cookie", browserCookie, "X-Budget-Request", "1"), null);
+        assertEquals(204, logout.statusCode());
+        assertTrue(logout.headers().firstValue("Set-Cookie").orElseThrow().contains("Max-Age=0"));
+        assertEquals(401, requestHeaders("GET", "/summary?month=2026-12", headers, null).statusCode());
+
+        var next = requestHeaders("POST", "/session", Map.of("Authorization", bearer(), "X-Budget-Request", "1"), null);
+        String nextCookie = next.headers().firstValue("Set-Cookie").orElseThrow().split(";", 2)[0];
+        jdbc.update("UPDATE budget_sessions SET expires_at=CURRENT_TIMESTAMP");
+        assertEquals(401, requestHeaders("GET", "/transactions?month=2026-12", Map.of("Cookie", nextCookie), null).statusCode());
+        assertEquals(200, request("GET", "/transactions?month=2026-12", bearer(), null).statusCode());
+    }
+
+    @Test
     void splitManualExpenseAndNetSettlementCountEightyDollarsWithoutEditingBankHistory() throws Exception {
         importPage(transaction("pet-food", "60", false, "GENERAL_MERCHANDISE", "USD", "2026-12-01") + ","
                 + transaction("settlement", "20", false, "TRANSFER_OUT", "USD", "2026-12-04"), "", "", "initial");
@@ -295,8 +335,12 @@ class BudgetDatabaseTest {
     }
     String bearer() { return "Bearer "+"b".repeat(32); }
     HttpResponse<String> request(String method,String path,String token,String body) throws Exception {
+        return requestHeaders(method, path, token == null ? Map.of() : Map.of("Authorization",token), body);
+    }
+
+    HttpResponse<String> requestHeaders(String method,String path,Map<String,String> headers,String body) throws Exception {
         var builder=HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+port+"/api/budget"+path));
-        if(token!=null) builder.header("Authorization",token);
+        headers.forEach(builder::header);
         if(body!=null) builder.header("Content-Type","application/json");
         builder.method(method,body==null?HttpRequest.BodyPublishers.noBody():HttpRequest.BodyPublishers.ofString(body));
         return HttpClient.newHttpClient().send(builder.build(),HttpResponse.BodyHandlers.ofString());

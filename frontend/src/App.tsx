@@ -1,4 +1,5 @@
 import RunningPage from './RunningPage';
+import BudgetPage from './BudgetPage';
 
 const modules = [
   { id: 'budgeting', symbol: '$', title: 'Budgeting', detail: 'Give every dollar a direction.', description: 'A home for spending, budgets, and a clearer picture of your finances.' },
@@ -7,16 +8,18 @@ const modules = [
 ];
 
 export default function App() {
-  const running = window.location.pathname.replace(/\/$/, '') === '/running';
+  const path = window.location.pathname.replace(/\/$/, '');
+  const running = path === '/running';
+  const budgeting = path === '/budgeting';
 
   return (
     <div className="shell">
       <header className="header">
         <a className="brand" href="/" aria-label="Personal OS home"><span className="brand-mark">p.</span>Personal OS</a>
-        {running && <a className="header-link" href="/">Back to workspace <span aria-hidden="true">↗</span></a>}
+        {(running || budgeting) && <a className="header-link" href="/">Back to workspace <span aria-hidden="true">↗</span></a>}
       </header>
       <main>
-        {running ? <RunningPage /> : <>
+        {running ? <RunningPage /> : budgeting ? <BudgetPage /> : <>
           <section className="hero" aria-labelledby="welcome-title">
             <div className="eyebrow"><span className="little-line" /> YOUR SPACE, TAKING SHAPE</div>
             <h1 id="welcome-title">A little more clarity.<br /><span>A place for everything.</span></h1>
@@ -27,11 +30,12 @@ export default function App() {
             <div className="section-heading"><h2 id="workspace-title">Your workspace</h2><span>THREE THINGS TO BUILD ON</span></div>
             <div className="module-grid">
               {modules.map((module, index) => {
-                const Card = module.id === 'running' ? 'a' : 'article';
-                return <Card className={'module module-' + module.id} key={module.id} href={module.id === 'running' ? '/running' : undefined}>
+                const Card = module.id === 'network' ? 'article' : 'a';
+                const action = module.id === 'budgeting' ? 'View your ledger' : module.id === 'running' ? 'View your mileage' : 'Planned';
+                return <Card className={'module module-' + module.id} key={module.id} href={Card === 'a' ? `/${module.id}` : undefined}>
                   <div className="module-top"><span className="module-icon" aria-hidden="true">{module.symbol}</span><span className="module-number">0{index + 1}</span></div>
                   <h3>{module.title}</h3><p className="module-detail">{module.detail}</p><p className="module-description">{module.description}</p>
-                  <div className="module-footer"><span className="planned-dot" /> {module.id === 'running' ? 'View your mileage' : 'Planned'} <span aria-hidden="true">↗</span></div>
+                  <div className="module-footer"><span className="planned-dot" /> {action} <span aria-hidden="true">↗</span></div>
                 </Card>;
               })}
             </div>

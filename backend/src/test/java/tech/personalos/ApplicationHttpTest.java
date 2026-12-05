@@ -127,6 +127,7 @@ class ApplicationHttpTest {
     @Test
     void doesNotExposeManagementDataOrUnknownApiRoutes() throws Exception {
         assertEquals(404, get("/api/budget/accounts").statusCode());
+        assertEquals(404, get("/api/budget/session").statusCode());
         assertEquals(404, get("/actuator/env").statusCode());
         assertEquals(404, get("/api/missing").statusCode());
     }

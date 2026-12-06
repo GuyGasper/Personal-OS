@@ -96,15 +96,20 @@ For a local Sandbox run, supply the following environment variables to the API. 
 | `PLAID_CLIENT_ID`, `PLAID_SECRET` | Plaid credentials for the selected environment. |
 | `PLAID_ENVIRONMENT` | `sandbox` by default. `production` selects live Plaid. Each environment has its own ledger. |
 | `BUDGET_OWNER_ID` | Stable ID for Plaid Link. Defaults to `personal-os-owner`. |
-| `PLAID_REDIRECT_URI` | Optional registered return URI for OAuth Link flows. |
+| `PLAID_REDIRECT_URI` | Exact registered Link return URL, ending in `/budgeting/plaid/callback`. Required for live connections. |
 
-A Link client can request a `linkToken` with `POST /api/budget/plaid/link-token`, launch Link, and send `{"publicToken":"..."}` to `POST /api/budget/plaid/exchange`. For API-only Sandbox testing, create a public token with Plaid's [Sandbox token endpoint](https://plaid.com/docs/api/sandbox/#sandboxpublic_tokencreate). Use an institution that supports Transactions and request the `transactions` product. `GET /api/budget/plaid/items` lists the saved connections. `POST /api/budget/plaid/items/{id}/sync` imports accounts and transactions. Run it again if the response reports `transactionsReady: false`. Sync is manual in this version. Use one Link connection per institution login and its selected accounts to avoid duplicate imports.
+On `/budgeting`, sign in and choose **Connect bank** to authorize an account in Plaid Link. The browser can resume from the OAuth return route using server-side Link state tied to the signed-in session. After connecting, click **Sync now** to import accounts and transactions. Plaid may need a few minutes to make the initial history available. **Reconnect** uses Link update mode for the existing connection and keeps its import cursor and ledger history. The browser permits one live connection at a time for this first rollout. Sandbox can hold multiple test connections.
+
+For API-only Sandbox testing, create a public token with Plaid's [Sandbox token endpoint](https://plaid.com/docs/api/sandbox/#sandboxpublic_tokencreate) and exchange it at `POST /api/budget/plaid/exchange`. The standalone Sandbox Link-token endpoint is `POST /api/budget/plaid/link-token`. Live connections use the browser flow.
 
 The following paths are relative to `/api/budget`. Month parameters use `YYYY-MM`.
 
 | Route | Purpose |
 | --- | --- |
 | `GET`, `POST`, or `DELETE /session` | Read the browser session, start one with the owner bearer token, or sign out. The browser sends `X-Budget-Request: 1` for session changes and other cookie-authenticated writes. |
+| `POST` or `GET /plaid/link-flow` | Create or resume the active authorization for the signed-in browser session. Pass an `itemId` to reconnect. |
+| `POST /plaid/link-flow/{id}/complete` | Complete the authorization once. A new connection supplies `publicToken`. Reconnect keeps the existing Plaid Item. |
+| `GET /plaid/items` and `POST /plaid/items/{id}/sync` | List connections with their imported accounts, last sync, and reconnect status, or manually import one connection. |
 | `GET /accounts` | Cached Plaid account details and balances |
 | `GET /bank-transactions?month=…` | Bank records, including pending transactions and records hidden from the personal ledger |
 | `GET /transactions?month=…` | Posted bank transactions and manual expenses. Supports `limit`, `offset`, `includeHidden`, and `uncategorized`. Returns local ledger IDs. |
@@ -136,6 +141,25 @@ python3 scripts/budget-sandbox-smoke.py
 ```
 
 The script checks the deployed API's auth and Sandbox Link token before creating synthetic data with [Plaid's custom Sandbox account](https://plaid.com/docs/sandbox/user-custom/). It imports a $60 pet-food purchase and a $20 settlement, saves a $30 personal split and a $50 manual expense, then syncs again. It verifies the $80 increase in personal spending, the two unchanged bank records, and the saved ledger edits. Each run adds a new synthetic account and uniquely named entries to the Sandbox ledger, so run one check at a time. The script can use a different local port with `--base-url http://127.0.0.1:<port>`.
+
+#### Verify browser Link before connecting a live bank
+
+1. In Plaid Dashboard, register `https://personal-os.tech/budgeting/plaid/callback`
+   under **Allowed redirect URIs**. Set that same value in `PLAID_REDIRECT_URI`
+   for the deployment and keep the API in Sandbox. See the
+   [OKE redirect setup](../OCI-Infrastructure/docs/personal-os.md#plaid-oauth-return).
+2. Sign in at `https://personal-os.tech/budgeting` on the same hostname as the
+   registered return URL. Choose **Connect bank**, then **Platypus OAuth Bank**
+   (`ins_127287`) and complete its test authorization. Follow
+   [Plaid's Sandbox OAuth instructions](https://plaid.com/docs/link/oauth/#testing-oauth)
+   for testing both the popup and return-page flows.
+3. Verify the new connection appears, click **Sync now**, and confirm that a
+   repeat sync preserves the imported records. Use **Reconnect** on that test
+   connection and verify the connection count stays the same.
+
+After the Sandbox browser test, a live cutover uses `PLAID_ENVIRONMENT=production`
+and the team's Production credentials. Keep the existing owner token and encryption
+key. The live ledger starts empty and the owner signs in again after the switch.
 
 ## Build and test
 
@@ -195,7 +219,7 @@ The normal pipeline patches these references and the CA mount with the API image
 Flyway creates and migrates the application-owned `personal_os` schema on startup.
 It preserves `public.infrastructure_restore_probe`, used by infrastructure backup
 checks. V1 initializes the schema and its migration history; V2 adds Strava
-activities and encrypted sync credentials. V3 adds the budgeting ledger and encrypted Plaid access tokens. V4 adds browser sessions for Budgeting. Application queries
+activities and encrypted sync credentials. V3 adds the budgeting ledger and encrypted Plaid access tokens. V4 adds browser sessions for Budgeting. V5 adds expiring Link flows and reconnect status. Application queries
 use this schema by default, with a pool capped at five connections per API replica.
 
 Add future migrations under `backend/src/main/resources/db/migration` using names

@@ -19,20 +19,54 @@ class BudgetController {
     private final PlaidService plaid;
     private final BudgetRepository repository;
     private final LedgerRepository ledger;
+    private final BudgetLinkFlows linkFlows;
 
-    BudgetController(BudgetSettings settings, PlaidService plaid, BudgetRepository repository, LedgerRepository ledger) {
+    BudgetController(BudgetSettings settings, PlaidService plaid, BudgetRepository repository, LedgerRepository ledger,
+                     BudgetLinkFlows linkFlows) {
         this.settings = settings;
         this.plaid = plaid;
         this.repository = repository;
         this.ledger = ledger;
+        this.linkFlows = linkFlows;
     }
     @PostMapping("/plaid/link-token")
-    PlaidService.LinkToken linkToken() { return plaid.linkToken(); }
+    PlaidService.LinkToken linkToken() {
+        requireSandbox();
+        return plaid.linkToken();
+    }
 
     @PostMapping("/plaid/exchange")
     BudgetRepository.ItemStatus exchange(@RequestBody Exchange body) {
+        requireSandbox();
         if (body.publicToken()==null || body.publicToken().isBlank() || body.publicToken().length()>1024) badRequest();
         return plaid.exchange(body.publicToken());
+    }
+
+    @PostMapping("/plaid/link-flow")
+    BudgetLinkFlows.LinkFlow startLink(@CookieValue(name = BudgetSessions.COOKIE_NAME, required = false) String cookie,
+                                      @RequestHeader(name = "Origin", required = false) String origin, @RequestBody StartLink body) {
+        return linkFlows.start(cookie, body.itemId(), origin);
+    }
+
+    @GetMapping("/plaid/link-flow")
+    BudgetLinkFlows.LinkFlow resumeLink(@CookieValue(name = BudgetSessions.COOKIE_NAME, required = false) String cookie) {
+        return linkFlows.resume(cookie);
+    }
+
+    @PostMapping("/plaid/link-flow/{id}/complete")
+    BudgetLinkFlows.Completed completeLink(@CookieValue(name = BudgetSessions.COOKIE_NAME, required = false) String cookie,
+                                           @PathVariable UUID id, @RequestBody Exchange body) {
+        return linkFlows.complete(cookie, id, body.publicToken());
+    }
+
+    @DeleteMapping("/plaid/link-flow/{id}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void cancelLink(@CookieValue(name = BudgetSessions.COOKIE_NAME, required = false) String cookie, @PathVariable UUID id) {
+        linkFlows.cancel(cookie, id);
+    }
+
+    private void requireSandbox() {
+        if (!"sandbox".equals(settings.plaidEnvironment())) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
     }
     @GetMapping("/plaid/items")
     List<BudgetRepository.ItemStatus> items() { return repository.items(settings.plaidEnvironment()); }
@@ -216,6 +250,7 @@ class BudgetController {
     }
     private static void badRequest() { throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid budgeting request"); }
     record Exchange(String publicToken) {}
+    record StartLink(String itemId) {}
     record Classification(LedgerRepository.Treatment treatment, UUID categoryId) {}
     record Parts(List<SplitEdit> parts) {}
     record SplitEdit(BigDecimal amount, UUID categoryId, Boolean excluded) {}

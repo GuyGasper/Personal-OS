@@ -10,7 +10,8 @@ const modules = [
 export default function App() {
   const path = window.location.pathname.replace(/\/$/, '');
   const running = path === '/running';
-  const budgeting = path === '/budgeting';
+  const plaidReturn = path === '/budgeting/plaid/callback';
+  const budgeting = path === '/budgeting' || plaidReturn;
 
   return (
     <div className="shell">
@@ -19,7 +20,7 @@ export default function App() {
         {(running || budgeting) && <a className="header-link" href="/">Back to workspace <span aria-hidden="true">↗</span></a>}
       </header>
       <main>
-        {running ? <RunningPage /> : budgeting ? <BudgetPage /> : <>
+        {running ? <RunningPage /> : budgeting ? <BudgetPage plaidReturn={plaidReturn} /> : <>
           <section className="hero" aria-labelledby="welcome-title">
             <div className="eyebrow"><span className="little-line" /> YOUR SPACE, TAKING SHAPE</div>
             <h1 id="welcome-title">A little more clarity.<br /><span>A place for everything.</span></h1>

@@ -5,6 +5,8 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Objects;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -34,10 +36,32 @@ class BudgetRepository {
                 .stream().findFirst().orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
     }
     List<ItemStatus> items(String environment) {
-        return jdbc.query("SELECT id, last_success_at FROM plaid_items WHERE environment=? ORDER BY id", (r, row) -> {
-            Timestamp time = r.getTimestamp("last_success_at");
-            return new ItemStatus(r.getString("id"), time == null ? null : time.toInstant());
+        var accounts = new HashMap<String, List<ConnectionAccount>>();
+        jdbc.query("""
+                SELECT a.item_id,a.name,a.mask FROM budget_accounts a JOIN plaid_items i ON a.item_id=i.id
+                WHERE i.environment=? ORDER BY a.name,a.id
+                """, row -> {
+            accounts.computeIfAbsent(row.getString("item_id"), ignored -> new ArrayList<>())
+                    .add(new ConnectionAccount(row.getString("name"), row.getString("mask")));
         }, environment);
+        return jdbc.query("""
+                SELECT id,last_success_at,reconnect_required,cursor IS NOT NULL AS transactions_ready
+                FROM plaid_items WHERE environment=? ORDER BY id
+                """, (r, row) -> {
+            Timestamp time = r.getTimestamp("last_success_at");
+            String id = r.getString("id");
+            return new ItemStatus(id, time == null ? null : time.toInstant(), r.getBoolean("transactions_ready"),
+                    r.getBoolean("reconnect_required"), accounts.getOrDefault(id, List.of()));
+        }, environment);
+    }
+    void markReconnectRequired(Item item) {
+        jdbc.update("UPDATE plaid_items SET reconnect_required=true WHERE id=? AND access_token=? AND cursor IS NOT DISTINCT FROM ?",
+                item.id(), item.encryptedToken(), item.cursor());
+    }
+
+    void clearReconnectRequired(Item item) {
+        if (jdbc.update("UPDATE plaid_items SET reconnect_required=false WHERE id=? AND access_token=?",
+                item.id(), item.encryptedToken()) != 1) throw new ResponseStatusException(HttpStatus.CONFLICT, "The connection changed; try again");
     }
     void apply(Item original, List<Account> accounts, List<Change> changes, String cursor) {
         transactions.executeWithoutResult(tx -> {
@@ -83,7 +107,7 @@ class BudgetRepository {
                             """, t.id(), LedgerRepository.merchantKey(t.merchantName() == null ? t.name() : t.merchantName()), original.id());
                 }
             }
-            jdbc.update("UPDATE plaid_items SET cursor=?, last_success_at=? WHERE id=?",
+            jdbc.update("UPDATE plaid_items SET cursor=?, last_success_at=?, reconnect_required=false WHERE id=?",
                     cursor, Timestamp.from(Instant.now()), original.id());
         });
     }
@@ -105,7 +129,9 @@ class BudgetRepository {
                 r.getBoolean("pending"), r.getString("category")), environment, start, end, limit, offset);
     }
     record Item(String id, String encryptedToken, String cursor) {}
-    record ItemStatus(String id, Instant lastSuccessAt) {}
+    record ConnectionAccount(String name, String mask) {}
+    record ItemStatus(String id, Instant lastSuccessAt, boolean transactionsReady, boolean reconnectRequired,
+                      List<ConnectionAccount> accounts) {}
     record Account(String id, String name, String mask, String type, String subtype, BigDecimal currentBalance,
                    BigDecimal availableBalance, String currency, String unofficialCurrency) {}
     record BankTransaction(String id, String accountId, LocalDate date, String name, String merchantName,

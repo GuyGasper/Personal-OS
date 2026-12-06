@@ -14,6 +14,8 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import tools.jackson.databind.JsonNode;
@@ -26,7 +28,8 @@ import static org.mockito.Mockito.*;
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT, properties={
         "budget.enabled=true", "budget.api-token=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
         "budget.encryption-key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-        "budget.plaid-client-id=client", "budget.plaid-secret=secret"})
+        "budget.plaid-client-id=client", "budget.plaid-secret=secret",
+        "budget.redirect-uri=https://personal-os.tech/budgeting/plaid/callback"})
 class BudgetDatabaseTest {
     @Container
     static final org.testcontainers.postgresql.PostgreSQLContainer database =
@@ -43,18 +46,20 @@ class BudgetDatabaseTest {
     @Autowired BudgetTokenCipher cipher;
     @Autowired BudgetSettings settings;
     @Autowired JdbcTemplate jdbc;
+    @Autowired PlatformTransactionManager transactionManager;
+    @Autowired PlaidService service;
+    @MockitoBean PlaidClient client;
     @LocalServerPort int port;
     final JsonMapper json=JsonMapper.builder().build();
-    PlaidClient client;
-    PlaidService service;
 
     @BeforeEach
     void initialize() {
+        jdbc.update("DELETE FROM budget_plaid_link_flows");
+        jdbc.update("DELETE FROM budget_sessions");
         jdbc.update("DELETE FROM plaid_items");
         jdbc.update("DELETE FROM budget_ledger_entries");
         jdbc.update("DELETE FROM budget_rules");
         jdbc.update("DELETE FROM budget_categories");
-        client=mock(PlaidClient.class); service=new PlaidService(settings,client,repository,cipher);
         repository.saveItem("item","sandbox",cipher.encrypt("item","access-private"));
         when(client.call(eq("/accounts/get"),anyMap())).thenReturn(json.readTree("""
                 {"accounts":[{"account_id":"account","name":"Checking","type":"depository",
@@ -332,6 +337,96 @@ class BudgetDatabaseTest {
         assertEquals("new-item",service.exchange("public").id());
         assertEquals("private",cipher.decrypt("new-item",repository.item("new-item","sandbox").encryptedToken()));
         verify(client,never()).call(eq("/transactions/sync"),anyMap());
+    }
+
+    @Test
+    void browserCanResumeOnlyItsOwnLinkFlowAndExchangeOnce() throws Exception {
+        when(client.call(eq("/link/token/create"), anyMap())).thenReturn(linkReply("link-sandbox-ephemeral"));
+        when(client.call("/item/public_token/exchange", Map.of("public_token", "public-sandbox-value")))
+                .thenReturn(json.readTree("{\"item_id\":\"new-item\",\"access_token\":\"private-access\"}"));
+        var session = browserHeaders();
+        var otherSession = browserHeaders();
+        assertEquals(401, request("POST", "/plaid/link-flow", bearer(), "{}").statusCode());
+        assertEquals(502, requestHeaders("POST", "/plaid/link-flow", Map.of("Cookie", session.get("Cookie"),
+                "X-Budget-Request", "1", "Origin", "https://www.personal-os.tech"), "{}").statusCode());
+        var created = requestHeaders("POST", "/plaid/link-flow", session, "{}");
+        assertEquals(200, created.statusCode(), created.body());
+        var flow = json.readTree(created.body());
+        assertEquals("link-sandbox-ephemeral", flow.path("linkToken").asText());
+        assertNotEquals("link-sandbox-ephemeral", jdbc.queryForObject("SELECT link_token FROM budget_plaid_link_flows", String.class));
+        assertEquals(flow, json.readTree(requestHeaders("GET", "/plaid/link-flow", session, null).body()));
+        assertEquals(404, requestHeaders("GET", "/plaid/link-flow", otherSession, null).statusCode());
+        String complete = "/plaid/link-flow/" + flow.path("id").asText() + "/complete";
+        String body = "{\"publicToken\":\"public-sandbox-value\"}";
+        assertEquals(404, requestHeaders("POST", complete, otherSession, body).statusCode());
+        var result = requestHeaders("POST", complete, session, body);
+        assertEquals(200, result.statusCode(), result.body());
+        assertEquals("new-item", json.readTree(result.body()).path("itemId").asText());
+        assertFalse(result.body().contains("private-access"));
+        assertEquals(404, requestHeaders("POST", complete, session, body).statusCode());
+        assertEquals(404, requestHeaders("GET", "/plaid/link-flow", session, null).statusCode());
+        verify(client, times(1)).call(eq("/item/public_token/exchange"), anyMap());
+        verify(client, never()).call(eq("/transactions/sync"), anyMap());
+    }
+
+    @Test
+    void reconnectUsesTheExistingItemAndPreservesItsCursorAndHistory() throws Exception {
+        importPage(transaction("existing", "15", false, "FOOD_AND_DRINK", "USD", "2026-12-01"), "", "", "original-cursor");
+        reset(client);
+        when(client.call(eq("/accounts/get"), anyMap())).thenThrow(new PlaidFailure("ITEM_LOGIN_REQUIRED"));
+        when(client.call(eq("/link/token/create"), anyMap())).thenAnswer(call -> {
+            Map<String, Object> request = call.getArgument(1);
+            assertEquals("access-private", request.get("access_token"));
+            assertFalse(request.containsKey("products"));
+            assertEquals("https://personal-os.tech/budgeting/plaid/callback", request.get("redirect_uri"));
+            return linkReply("link-sandbox-update");
+        });
+        when(client.call("/item/get", Map.of("access_token", "access-private")))
+                .thenReturn(json.readTree("{\"item\":{\"item_id\":\"item\",\"error\":null}}"));
+        var session = browserHeaders();
+        assertEquals(502, requestHeaders("POST", "/plaid/items/item/sync", session, null).statusCode());
+        assertTrue(repository.items("sandbox").getFirst().reconnectRequired());
+        var response = requestHeaders("POST", "/plaid/link-flow", session, "{\"itemId\":\"item\"}");
+        assertEquals(200, response.statusCode(), response.body());
+        String id = json.readTree(response.body()).path("id").asText();
+        var complete = requestHeaders("POST", "/plaid/link-flow/" + id + "/complete", session, "{}");
+        assertEquals(200, complete.statusCode(), complete.body());
+        assertTrue(json.readTree(complete.body()).path("reconnected").asBoolean());
+        assertFalse(repository.items("sandbox").getFirst().reconnectRequired());
+        assertEquals("original-cursor", repository.item("item", "sandbox").cursor());
+        assertEquals(15, spent());
+        verify(client, never()).call(eq("/item/public_token/exchange"), anyMap());
+    }
+
+    @Test
+    void firstProductionConnectionDoesNotSeeSandboxItemsOrAllowAnotherLiveItem() {
+        var liveSettings = new BudgetSettings(true, settings.apiToken(), settings.encryptionKey(), "client", "secret",
+                "production", settings.ownerId(), settings.redirectUri());
+        var sessions = new BudgetSessions(liveSettings, jdbc, transactionManager);
+        var flows = new BudgetLinkFlows(liveSettings, sessions, cipher, new PlaidService(liveSettings, client, repository, cipher), jdbc, transactionManager);
+        when(client.call(eq("/link/token/create"), anyMap())).thenReturn(linkReply("link-production-first"));
+        when(client.call("/item/public_token/exchange", Map.of("public_token", "public-production-first")))
+                .thenReturn(json.readTree("{\"item_id\":\"live-item\",\"access_token\":\"private-production\"}"));
+        String session = sessions.start(null).getValue();
+        var flow = flows.start(session, null, "https://personal-os.tech");
+        flows.complete(session, flow.id(), "public-production-first");
+        assertEquals(1, repository.items("sandbox").size());
+        assertEquals(1, repository.items("production").size());
+        var rejected = assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> flows.start(session, null, "https://personal-os.tech"));
+        assertEquals(409, rejected.getStatusCode().value());
+        verify(client, times(1)).call(eq("/link/token/create"), anyMap());
+    }
+
+    private JsonNode linkReply(String token) {
+        return json.readTree("{\"link_token\":\"" + token + "\",\"expiration\":\"" + java.time.Instant.now().plusSeconds(600) + "\"}");
+    }
+
+    private Map<String, String> browserHeaders() throws Exception {
+        var login = requestHeaders("POST", "/session", Map.of("X-Budget-Request", "1", "Authorization", bearer()), null);
+        assertEquals(200, login.statusCode());
+        String cookie = login.headers().firstValue("Set-Cookie").orElseThrow().split(";", 2)[0];
+        return Map.of("Cookie", cookie, "X-Budget-Request", "1", "Origin", "https://personal-os.tech");
     }
     String bearer() { return "Bearer "+"b".repeat(32); }
     HttpResponse<String> request(String method,String path,String token,String body) throws Exception {

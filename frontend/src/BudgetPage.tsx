@@ -4,6 +4,7 @@ import {
   type BudgetSession, type BudgetView, type LedgerEntry,
 } from './budget';
 import './BudgetPage.css';
+import BudgetConnections from './BudgetConnections';
 
 const PAGE_SIZE = 25;
 const dateFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
@@ -91,13 +92,19 @@ function LedgerRows({ data }: { data: BudgetView }) {
 
 type DataState = { state: 'loading' | 'error'; key: string } | { state: 'ready'; key: string; data: BudgetView };
 
-function BudgetLedger({ session, onEnded }: { session: BudgetSession; onEnded: () => void }) {
+function BudgetLedger({ session, redirect, onReturned, onEnded }: {
+  session: BudgetSession;
+  redirect: string | null;
+  onReturned: () => void;
+  onEnded: () => void;
+}) {
   const [window, setWindow] = useState(() => ({ month: currentMonth(), offset: 0 }));
   const [retry, setRetry] = useState(0);
   const [dataState, setDataState] = useState<DataState>({ state: 'loading', key: '' });
   const [signOutState, setSignOutState] = useState<'idle' | 'busy' | 'error'>('idle');
   const { month, offset } = window;
   const key = `${month}:${offset}:${retry}`;
+  const refreshLedger = useCallback(() => setRetry(value => value + 1), []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -140,6 +147,8 @@ function BudgetLedger({ session, onEnded }: { session: BudgetSession; onEnded: (
       </div>
     </div>
     {signOutState === 'error' && <p role="alert" className="budget-error">Could not sign out. Try again.</p>}
+    <BudgetConnections environment={session.environment} redirect={redirect} onReturned={onReturned}
+      onSynced={refreshLedger} onEnded={onEnded} />
     {ready ? <div className="budget-layout">
       <section className="budget-card budget-summary" aria-labelledby="budget-spending">
         <h2 id="budget-spending">Personal spending</h2>
@@ -173,10 +182,15 @@ function BudgetLedger({ session, onEnded }: { session: BudgetSession; onEnded: (
   </>;
 }
 
-export default function BudgetPage() {
+export default function BudgetPage({ plaidReturn }: { plaidReturn: boolean }) {
   const [access, setAccess] = useState<Access>({ state: 'checking' });
   const [recheck, setRecheck] = useState(0);
   const handleEnded = useCallback(() => setAccess({ state: 'signed-out' }), []);
+  const [redirect, setRedirect] = useState(() => plaidReturn ? window.location.href : null);
+  const handleReturned = useCallback(() => {
+    window.history.replaceState(null, '', '/budgeting');
+    setRedirect(null);
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -207,7 +221,7 @@ export default function BudgetPage() {
       <h1 id="budget-title">Budgeting</h1>
       <p>Your transactions and personal spending, month by month.</p>
     </section>
-    {access.state === 'signed-in' ? <BudgetLedger session={access.session} onEnded={handleEnded} />
+    {access.state === 'signed-in' ? <BudgetLedger session={access.session} redirect={redirect} onReturned={handleReturned} onEnded={handleEnded} />
       : access.state === 'signed-out' ? <BudgetSignIn onSuccess={session => setAccess({ state: 'signed-in', session })}
         onDisabled={() => setAccess({ state: 'disabled' })} />
       : <section className="budget-card budget-notice">

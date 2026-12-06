@@ -8,10 +8,12 @@ import java.util.Base64;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.springframework.http.ResponseCookie;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.server.ResponseStatusException;
 
 @Component
 class BudgetSessions {
@@ -46,6 +48,11 @@ class BudgetSessions {
         return wellFormed(token) && Boolean.TRUE.equals(jdbc.queryForObject("""
                 SELECT EXISTS (SELECT 1 FROM budget_sessions WHERE token_hash=? AND expires_at > CURRENT_TIMESTAMP)
                 """, Boolean.class, sessionHash(token)));
+    }
+
+    byte[] requireBrowserSession(String token) {
+        if (!valid(token)) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        return sessionHash(token);
     }
 
     ResponseCookie end(String token) {

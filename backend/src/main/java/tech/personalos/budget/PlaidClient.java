@@ -38,7 +38,8 @@ class PlaidClient {
                 try {
                     String upstream = json.readTree(response.body()).path("error_code").asText();
                     if (java.util.Set.of("ITEM_LOGIN_REQUIRED", "TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION",
-                            "PRODUCT_NOT_READY", "RATE_LIMIT_EXCEEDED", "INVALID_PUBLIC_TOKEN").contains(upstream)) code = upstream;
+                            "PRODUCT_NOT_READY", "RATE_LIMIT_EXCEEDED", "INVALID_PUBLIC_TOKEN",
+                            "INVALID_API_KEYS", "UNAUTHORIZED_ENVIRONMENT").contains(upstream)) code = upstream;
                 } catch (Exception ignored) { /* Never include Plaid response bodies or secrets in errors. */ }
                 throw new PlaidFailure(code);
             }

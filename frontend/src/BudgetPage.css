@@ -37,6 +37,21 @@
 .budget-toolbar + .budget-error { margin-bottom: 10px; }
 .budget-page button:disabled { opacity: .55; cursor: default; }
 
+.budget-connections { margin-bottom: 16px; }
+.budget-connection-header, .budget-bank-list li, .budget-bank-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.budget-connections > p { margin-top: 8px; }
+.budget-bank-list { list-style: none; padding: 0; margin: 12px 0 0; }
+.budget-bank-list li { border-top: 1px solid #e6ebe1; padding: 12px 0; font-size: 13px; }
+.budget-bank-list li:last-child { padding-bottom: 0; }
+.budget-bank-list strong { overflow-wrap: anywhere; }
+.budget-connections .primary-button { padding: 9px 13px; }
+
 .budget-layout { display: grid; grid-template-columns: minmax(240px, .83fr) minmax(0, 2fr); align-items: start; gap: 16px; }
 .budget-total { font: 700 clamp(26px, 3.1vw, 38px) Manrope, sans-serif; margin: 14px 0 2px; overflow-wrap: anywhere; }
 .budget-total span { font: 500 12px 'DM Sans', sans-serif; color: #566653; }

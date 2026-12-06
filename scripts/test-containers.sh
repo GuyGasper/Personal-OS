@@ -4,7 +4,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 docker compose up --no-build -d
 python3 - "$(docker compose port frontend 8080)" "$(docker compose port personal-os-api 8080)" <<'PY'
-import json, re, sys, time
+import http.client, json, re, sys, time
+import urllib.parse
 import urllib.error
 import urllib.request
 
@@ -35,6 +36,26 @@ html, _ = get(frontend + "/")
 assert b'<div id="root">' in html
 route, _ = get(frontend + "/workspace")
 assert route == html, "Client routes must serve the React entry document"
+
+def request_frontend(path, host):
+    connection = http.client.HTTPConnection(urllib.parse.urlsplit(frontend).netloc, timeout=5)
+    try:
+        connection.request("GET", path, headers={"Host": host})
+        response = connection.getresponse()
+        return response.status, response.headers, response.read()
+    finally:
+        connection.close()
+
+callback = "/budgeting/plaid/callback?oauth_state_id=test-only"
+for path in ("/budgeting", "/budgeting/", callback):
+    status, headers, _ = request_frontend(path, "www.personal-os.tech")
+    assert status == 308 and headers["Location"] == "https://personal-os.tech" + path, (path, status)
+    status, headers, page = request_frontend(path, "personal-os.tech")
+    assert status == 200 and page == html, (path, status)
+    if path == callback:
+        assert headers["Referrer-Policy"] == "origin"
+assert request_frontend("/running", "www.personal-os.tech")[0] == 200
+
 asset = re.search(rb'src="(/assets/[^"]+\.js)"', html)
 assert asset, "No built JavaScript asset found"
 asset_body, headers = get(frontend + asset.group(1).decode())
@@ -45,5 +66,5 @@ except urllib.error.HTTPError as error:
     assert error.code == 404, error.code
 else:
     raise AssertionError("Unknown API routes must return 404 rather than SPA HTML")
-print("Containers passed: live/ready probes, Nginx health, API proxy, built asset, SPA route, and API 404")
+print("Containers passed: live/ready probes, Nginx health, API proxy, built asset, SPA routes, Budgeting redirects, and API 404")
 PY

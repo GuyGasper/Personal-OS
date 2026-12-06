@@ -148,8 +148,9 @@ The script checks the deployed API's auth and Sandbox Link token before creating
    under **Allowed redirect URIs**. Set that same value in `PLAID_REDIRECT_URI`
    for the deployment and keep the API in Sandbox. See the
    [OKE redirect setup](../OCI-Infrastructure/docs/personal-os.md#plaid-oauth-return).
-2. Sign in at `https://personal-os.tech/budgeting` on the same hostname as the
-   registered return URL. Choose **Connect bank**, then **Platypus OAuth Bank**
+2. Sign in at `https://personal-os.tech/budgeting`. The `www` Budgeting URL
+   forwards to the registered hostname so Plaid can resume your browser session.
+   Choose **Connect bank**, then **Platypus OAuth Bank**
    (`ins_127287`) and complete its test authorization. Follow
    [Plaid's Sandbox OAuth instructions](https://plaid.com/docs/link/oauth/#testing-oauth)
    for testing both the popup and return-page flows.

@@ -234,7 +234,7 @@ class BudgetDatabaseTest {
                 {"parts":[{"amount":30,"categoryId":"%s"},{"amount":29,"excluded":true}]}
                 """.formatted(pets)).statusCode());
         call(204, "PUT", "/transactions/" + food + "/split", """
-                {"parts":[{"amount":30,"categoryId":"%s"},{"amount":30,"excluded":true}]}
+                {"parts":[{"amount":"30","categoryId":"%s"},{"amount":"30","excluded":true}]}
                 """.formatted(pets));
         String manual = manual("50", household, "2026-12-02");
         call(204, "PUT", "/transactions/" + settlement + "/classification", "{\"treatment\":\"SETTLEMENT\"}");
@@ -253,8 +253,15 @@ class BudgetDatabaseTest {
         importPage("", transaction("pet-food", "61", false, "GENERAL_MERCHANDISE", "USD", "2026-12-01"), "", "corrected");
         var corrected = call(200, "GET", "/transactions/" + food, null);
         assertTrue(corrected.path("entry").path("splitNeedsReview").asBoolean());
+        assertEquals("61", corrected.path("entry").path("amountDecimal").asText());
+        assertEquals("DEFAULT", corrected.path("entry").path("classification").asText());
         assertEquals(pets, corrected.path("splits").get(0).path("categoryId").asText());
+        assertEquals("30", corrected.path("splits").get(0).path("amountDecimal").asText());
         assertEquals(50, spent());
+        call(204, "PUT", "/transactions/" + food + "/split", """
+                {"parts":[{"amount":"30.5","categoryId":"%s"},{"amount":"30.5","excluded":true}]}
+                """.formatted(pets));
+        assertEquals("80.5000", call(200, "GET", "/summary?month=2026-12", null).path("spent").decimalValue().setScale(4).toPlainString());
     }
 
     @Test
@@ -264,7 +271,11 @@ class BudgetDatabaseTest {
         importPage(transaction("payment", "50", false, "GENERAL_MERCHANDISE", "USD", "2026-12-04"), "", "", "initial");
         String payment = bankEntryId("payment");
         assertEquals(50, spent());
+        String candidates = "/transactions/manual/" + manual + "/matching-payments?month=";
+        assertEquals(0, call(200, "GET", candidates + "2026-11", null).size());
+        assertEquals(payment, call(200, "GET", candidates + "2026-12", null).get(0).path("id").asText());
         call(204, "PUT", "/transactions/manual/" + manual + "/match", "{\"bankEntryId\":\"" + payment + "\"}");
+        assertEquals(0, call(200, "GET", candidates + "2026-12", null).size());
         assertEquals(0, spent());
         assertEquals(50, call(200, "GET", "/summary?month=2026-11", null).path("spent").asInt());
         importPage("", transaction("payment", "50", false, "TRANSFER_OUT", "USD", "2026-12-05"), "", "edited");

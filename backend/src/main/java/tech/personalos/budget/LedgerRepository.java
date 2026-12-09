@@ -1,5 +1,6 @@
 package tech.personalos.budget;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -125,8 +126,12 @@ class LedgerRepository {
     }
 
     Detail detail(UUID id) {
-        return new Detail(entry(id), jdbc.query("SELECT * FROM budget_splits WHERE entry_id=? ORDER BY position",
-                (r, row) -> new Split(r.getBigDecimal("amount"), r.getObject("category_id", UUID.class), r.getBoolean("excluded")), id));
+        return new Detail(entry(id), splits(id));
+    }
+
+    private List<Split> splits(UUID id) {
+        return jdbc.query("SELECT * FROM budget_splits WHERE entry_id=? ORDER BY position",
+                (r, row) -> new Split(r.getBigDecimal("amount"), r.getObject("category_id", UUID.class), r.getBoolean("excluded")), id);
     }
 
     UUID createManual(Manual expense) {
@@ -194,10 +199,12 @@ class LedgerRepository {
                 if (entry.removed() || entry.pending() || entry.matchedManualId() != null)
                     throw conflict("This transaction is unavailable for splitting");
                 if (!"PERSONAL".equals(entry.treatment())) throw conflict("Classify this transaction as personal before splitting");
+                var existing = entry.split() ? splits(id) : List.<Split>of();
                 BigDecimal total = BigDecimal.ZERO;
                 for (Split part : parts) {
                     if (part.amount().signum() != entry.amount().signum()) throw invalid("Split amounts must have the same sign as the transaction");
-                    requireCategory(part.categoryId(), true);
+                    if (existing.stream().noneMatch(saved -> Objects.equals(saved.categoryId(), part.categoryId())))
+                        requireCategory(part.categoryId(), true);
                     total = total.add(part.amount());
                 }
                 if (total.compareTo(entry.amount()) != 0) throw invalid("Split amounts must add up to the transaction amount");
@@ -210,6 +217,17 @@ class LedgerRepository {
             jdbc.update("UPDATE budget_ledger_entries SET split_amount=?,split_currency=? WHERE id=?",
                     parts.isEmpty() ? null : entry.amount(), parts.isEmpty() ? null : entry.currency(), id);
         });
+    }
+
+    List<Entry> matchingPayments(UUID id, LocalDate start, LocalDate end) {
+        Entry manual = entry(id);
+        if (!manual.manual() || manual.hidden()) throw invalid("Choose a visible manual expense");
+        return jdbc.query(ENTRY_SELECT + """
+                WHERE l.environment=? AND l.date>=? AND l.date<? AND l.amount=? AND l.currency=?
+                    AND l.plaid_id IS NOT NULL AND NOT l.pending AND NOT l.removed AND NOT l.hidden
+                    AND l.split_amount IS NULL AND l.effective_treatment<>'SETTLEMENT' AND m.id IS NULL
+                ORDER BY l.date DESC,l.id
+                """, LedgerRepository::entry, environment, start, end, manual.amount(), manual.currency());
     }
 
     void match(UUID manualId, UUID bankId) {
@@ -260,6 +278,7 @@ class LedgerRepository {
                 r.getBigDecimal("amount"), r.getString("currency"), r.getString("unofficial_currency"), r.getString("note"),
                 r.getObject("category_id", UUID.class), r.getString("category_name"), r.getBoolean("category_explicit"),
                 r.getBoolean("hidden"), r.getBoolean("pending"), r.getBoolean("removed"), r.getString("effective_treatment"),
+                Treatment.valueOf(r.getString("treatment")),
                 r.getBigDecimal("split_amount") != null, r.getBoolean("split_needs_review"), r.getObject("matched_bank_id", UUID.class),
                 r.getObject("matched_manual_id", UUID.class), r.getBoolean("match_needs_review"));
     }
@@ -271,13 +290,16 @@ class LedgerRepository {
     record Category(UUID id, String name, boolean archived) {}
     record Rule(String merchant, UUID categoryId) {}
     record Manual(LocalDate date, String name, BigDecimal amount, String currency, UUID categoryId, String note) {}
-    record Split(BigDecimal amount, UUID categoryId, boolean excluded) {}
+    record Split(BigDecimal amount, UUID categoryId, boolean excluded) {
+        @JsonProperty("amountDecimal") String amountDecimal() { return amount.stripTrailingZeros().toPlainString(); }
+    }
     record CategorySpending(UUID categoryId, String name, BigDecimal spent) {}
     record Detail(Entry entry, List<Split> splits) {}
     record Entry(UUID id, String plaidId, String accountId, LocalDate date, String name, String merchantName, BigDecimal amount,
                  String currency, String unofficialCurrency, String note, UUID categoryId, String categoryName, boolean categoryExplicit,
-                 boolean hidden, boolean pending, boolean removed, String treatment, boolean split, boolean splitNeedsReview,
+                 boolean hidden, boolean pending, boolean removed, String treatment, Treatment classification, boolean split, boolean splitNeedsReview,
                  UUID matchedBankId, UUID matchedManualId, boolean matchNeedsReview) {
+        @JsonProperty("amountDecimal") String amountDecimal() { return amount.stripTrailingZeros().toPlainString(); }
         boolean manual() { return plaidId == null; }
     }
 }

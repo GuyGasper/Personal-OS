@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   BudgetHttpError, endBudgetSession, getBudgetSession, loadBudget, startBudgetSession,
-  type BudgetSession, type BudgetView, type LedgerEntry,
+  type BudgetSession, type BudgetView, type LedgerEntry, type MerchantRule,
 } from './budget';
 import './BudgetPage.css';
+import BudgetCategories from './BudgetCategories';
 import BudgetConnections from './BudgetConnections';
+import BudgetTransaction from './BudgetTransaction';
 
 const PAGE_SIZE = 25;
 const dateFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
@@ -73,7 +75,7 @@ function entryLabel(entry: LedgerEntry) {
   return entry.categoryName ?? 'Uncategorized';
 }
 
-function LedgerRows({ data }: { data: BudgetView }) {
+function LedgerRows({ data, onEdit }: { data: BudgetView; onEdit: (id: string) => void }) {
   return <ul className="budget-entries" aria-label="Monthly transactions">
     {data.transactions.map(entry => {
       const account = entry.plaidId === null ? 'Manual expense' : data.accounts.get(entry.accountId ?? '') ?? 'Bank transaction';
@@ -83,14 +85,17 @@ function LedgerRows({ data }: { data: BudgetView }) {
           <strong>{entry.merchantName ?? entry.name}</strong>
           <span>{account}</span>
         </div>
-        <span className="budget-entry-label">{entryLabel(entry)}</span>
+        <span className="budget-entry-label">{entryLabel(entry)}{entry.hidden ? ' · Hidden' : ''}</span>
         <strong className="budget-entry-amount">{money(entry.amount, entry.currency, entry.unofficialCurrency)}</strong>
+        <button className="budget-secondary budget-entry-edit" type="button" onClick={() => onEdit(entry.id)}
+          aria-label={`Edit ${entry.merchantName ?? entry.name}`}>Edit</button>
       </li>;
     })}
   </ul>;
 }
 
 type DataState = { state: 'loading' | 'error'; key: string } | { state: 'ready'; key: string; data: BudgetView };
+type Editor = { panel: 'expense'; id?: string } | { panel: 'categories'; rule?: MerchantRule };
 
 function BudgetLedger({ session, redirect, onReturned, onEnded }: {
   session: BudgetSession;
@@ -102,13 +107,18 @@ function BudgetLedger({ session, redirect, onReturned, onEnded }: {
   const [retry, setRetry] = useState(0);
   const [dataState, setDataState] = useState<DataState>({ state: 'loading', key: '' });
   const [signOutState, setSignOutState] = useState<'idle' | 'busy' | 'error'>('idle');
+  const [includeHidden, setIncludeHidden] = useState(false);
+  const [uncategorized, setUncategorized] = useState(false);
+  const [editor, setEditor] = useState<Editor>();
+  const [notice, setNotice] = useState('');
   const { month, offset } = window;
-  const key = `${month}:${offset}:${retry}`;
+  const key = `${month}:${offset}:${includeHidden}:${uncategorized}:${retry}`;
   const refreshLedger = useCallback(() => setRetry(value => value + 1), []);
+  const openTransaction = (id: string) => setEditor({ panel: 'expense', id });
 
   useEffect(() => {
     const controller = new AbortController();
-    void loadBudget(month, offset, PAGE_SIZE, controller.signal).then(data => {
+    void loadBudget(month, offset, PAGE_SIZE, includeHidden, uncategorized, controller.signal).then(data => {
       if (!controller.signal.aborted) setDataState({ state: 'ready', key, data });
     }).catch(error => {
       if (controller.signal.aborted) return;
@@ -116,7 +126,7 @@ function BudgetLedger({ session, redirect, onReturned, onEnded }: {
       else setDataState({ state: 'error', key });
     });
     return () => controller.abort();
-  }, [month, offset, key, onEnded]);
+  }, [month, offset, includeHidden, uncategorized, key, onEnded]);
 
   async function signOut() {
     setSignOutState('busy');
@@ -149,6 +159,23 @@ function BudgetLedger({ session, redirect, onReturned, onEnded }: {
     {signOutState === 'error' && <p role="alert" className="budget-error">Could not sign out. Try again.</p>}
     <BudgetConnections environment={session.environment} redirect={redirect} onReturned={onReturned}
       onSynced={refreshLedger} onEnded={onEnded} />
+    <div className="budget-ledger-controls">
+      <div className="budget-actions">
+        <button type="button" className="primary-button" onClick={() => setEditor({ panel: 'expense' })}>Add expense</button>
+        <button type="button" className="budget-secondary" onClick={() => setEditor({ panel: 'categories' })}>Manage categories</button>
+      </div>
+      <div role="group" aria-label="Transaction filters" className="budget-actions">
+        <label className="budget-check"><input type="checkbox" checked={includeHidden} onChange={event => {
+          setIncludeHidden(event.currentTarget.checked);
+          setWindow({ month, offset: 0 });
+        }} /> Show hidden</label>
+        <label className="budget-check"><input type="checkbox" checked={uncategorized} onChange={event => {
+          setUncategorized(event.currentTarget.checked);
+          setWindow({ month, offset: 0 });
+        }} /> Uncategorized only</label>
+      </div>
+    </div>
+    {notice && <p role="status" className="budget-ledger-notice budget-muted">{notice}</p>}
     {ready ? <div className="budget-layout">
       <section className="budget-card budget-summary" aria-labelledby="budget-spending">
         <h2 id="budget-spending">Personal spending</h2>
@@ -162,9 +189,9 @@ function BudgetLedger({ session, redirect, onReturned, onEnded }: {
       </section>
       <section className="budget-card budget-ledger" aria-labelledby="budget-transactions">
         <h2 id="budget-transactions">Transactions</h2>
-        {ready.transactions.length === 0 ? <p className="budget-muted">No transactions for {monthLabel}.</p> : <>
+        {ready.transactions.length === 0 ? <p className="budget-muted">{uncategorized ? `No uncategorized transactions for ${monthLabel}.` : `No transactions for ${monthLabel}.`}</p> : <>
           <p className="budget-muted">Amounts show the full transaction. Personal spending reflects your splits and exclusions.</p>
-          <LedgerRows data={ready} />
+          <LedgerRows data={ready} onEdit={openTransaction} />
         </>}
         {(offset > 0 || ready.hasMore) && <div className="budget-pagination">
           <button className="budget-secondary" type="button" disabled={offset === 0}
@@ -179,6 +206,18 @@ function BudgetLedger({ session, redirect, onReturned, onEnded }: {
         <button type="button" className="budget-secondary" onClick={() => setRetry(value => value + 1)}>Try again</button>
       </>}
     </section>}
+    {editor?.panel === 'categories' && <BudgetCategories draftRule={editor.rule} onEnded={onEnded}
+      onChanged={refreshLedger} onClose={() => setEditor(undefined)} />}
+    {editor?.panel === 'expense' && <BudgetTransaction key={editor.id ?? 'new'} id={editor.id} month={month} onEnded={onEnded}
+      onRule={rule => setEditor({ panel: 'categories', rule })} onEdit={openTransaction} onClose={() => setEditor(undefined)}
+      onSaved={(message, date) => {
+        const savedMonth = date?.slice(0, 7);
+        if (savedMonth && savedMonth !== month) setWindow({ month: savedMonth, offset: 0 });
+        else if (!editor.id && offset !== 0) setWindow({ month, offset: 0 });
+        setEditor(undefined);
+        setNotice(message);
+        refreshLedger();
+      }} />}
   </>;
 }
 

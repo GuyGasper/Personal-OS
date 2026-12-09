@@ -144,6 +144,12 @@ class BudgetController {
         ledger.split(id, parts);
     }
 
+    @GetMapping("/transactions/manual/{id}/matching-payments")
+    List<LedgerRepository.Entry> matchingPayments(@PathVariable UUID id, @RequestParam String month) {
+        LocalDate start = month(month);
+        return ledger.matchingPayments(id, start, start.plusMonths(1));
+    }
+
     @PutMapping("/transactions/manual/{id}/match")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void match(@PathVariable UUID id, @RequestBody Match body) {

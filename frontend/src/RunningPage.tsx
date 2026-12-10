@@ -1,117 +1,83 @@
 import DateRangePicker from './DateRangePicker';
+import RunningMileage from './RunningMileage';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { defaultMileageRange, loadRunningMileage, type MileageDay, type MileageRange } from './running';
+import {
+  DEFAULT_MILEAGE_DAYS, loadRunningMileage, parseMileageDate, recentMileageRange,
+  type MileageDay, type MileageRange, type MileageView,
+} from './running';
+import './RunningPage.css';
 
-const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1, minimumFractionDigits: 1 });
-const dateLabel = (date: Date) => date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
-type MileageState = { state: 'loading' | 'error'; message?: string } | { state: 'ready'; days: MileageDay[] };
-
-function MileageChart({ days }: { days: MileageDay[] }) {
-  const [selected, setSelected] = useState(days.length - 1);
-  const [compact, setCompact] = useState(() => globalThis.matchMedia('(max-width: 620px)').matches);
-  useEffect(() => {
-    const query = globalThis.matchMedia('(max-width: 620px)');
-    const update = () => setCompact(query.matches);
-    query.addEventListener('change', update);
-    return () => query.removeEventListener('change', update);
-  }, []);
-  const width = compact ? 600 : 900;
-  const right = width - 28;
-  const count = days.length;
-  const selectedIndex = Math.min(selected, count - 1);
-  const current = days[selectedIndex];
-  const total = days[count - 1].total;
-  const top = Math.max(10, Math.ceil(total / 50) * 50);
-  const x = (index: number) => 76 + (count === 1 ? 0.5 : index / (count - 1)) * (right - 76);
-  const y = (miles: number) => 290 - miles / top * 240;
-  const line = days.map((day, index) => `${index === 0 ? 'M' : 'L'}${x(index)},${y(day.total)}`).join(' ');
-  const selectDay = (event: React.PointerEvent<SVGSVGElement>) => {
-    const bounds = event.currentTarget.getBoundingClientRect();
-    const plotX = (event.clientX - bounds.left) / bounds.width * width;
-    setSelected(Math.max(0, Math.min(count - 1, Math.round((plotX - 76) / (right - 76) * (count - 1)))));
-  };
-
-  return <section className="mileage-panel" aria-labelledby="mileage-title">
-    <div className="mileage-heading">
-      <div><div className="eyebrow">ONE RUN AT A TIME</div><h2 id="mileage-title">Cumulative mileage</h2></div>
-      <span className="period-pill">{count.toLocaleString()} {count === 1 ? 'DAY' : 'DAYS'}</span>
-    </div>
-    <div className="mileage-summary"><strong>{number.format(total)}<span> mi</span></strong><p>Total running mileage <span>·</span> {dateLabel(days[0].date)} – {dateLabel(days[count - 1].date)}</p></div>
-    <svg className="mileage-chart" viewBox={`0 0 ${width} 350`} role="img" tabIndex={0} aria-labelledby="chart-title chart-description"
-      onKeyDown={event => {
-        const next = event.key === 'ArrowLeft' ? selectedIndex - 1 : event.key === 'ArrowRight' ? selectedIndex + 1
-          : event.key === 'Home' ? 0 : event.key === 'End' ? count - 1 : null;
-        if (next === null) return;
-        event.preventDefault();
-        setSelected(Math.max(0, Math.min(count - 1, next)));
-      }}
-      onPointerDown={selectDay} onPointerMove={event => { if (event.pointerType === 'mouse' || event.buttons) selectDay(event); }}>
-      <title id="chart-title">Running mileage for the selected date window</title>
-      <desc id="chart-description">Days 1 through {count} on the horizontal axis; cumulative miles on the vertical axis. Total {number.format(total)} miles. Hover or tap the graph to inspect a day. Focus the graph and use the Left and Right arrow keys, Home, or End to move between days.</desc>
-      <defs><linearGradient id="mileage-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#aa7759" stopOpacity=".17" /><stop offset="100%" stopColor="#aa7759" stopOpacity=".01" /></linearGradient></defs>
-      <text x="76" y="23" className="axis-title">TOTAL MILEAGE (MI)</text>
-      {[0, 1, 2, 3, 4].map(tick => <g key={tick}><line x1="76" x2={right} y1={y(top * tick / 4)} y2={y(top * tick / 4)} className="chart-grid" /><text x="62" y={y(top * tick / 4) + 4} textAnchor="end">{new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(top * tick / 4)}</text></g>)}
-      {count > 1 && <path d={`${line} L${right},290 L76,290 Z`} fill="url(#mileage-fill)" />}
-      <path d={line} className="mileage-line" />
-      {[...new Set(Array.from({ length: 5 }, (_, index) => Math.round(index * (count - 1) / 4) + 1))].map(day => <text key={day} x={x(day - 1)} y="313" textAnchor="middle">{day}</text>)}
-      <text x={(76 + right) / 2} y="342" textAnchor="middle" className="axis-title">DAYS</text>
-      <line x1={x(selectedIndex)} x2={x(selectedIndex)} y1="50" y2="290" className="chart-guide" />
-      <circle cx={x(selectedIndex)} cy={y(current.total)} r="5" fill="#aa7759" stroke="#fffefb" strokeWidth="3" />
-    </svg>
-    <div className="day-inspector" aria-live="polite"><span>Day {current.day} <span>· {dateLabel(current.date)}</span></span><output>{number.format(current.total)} mi <span>total</span></output></div>
-    <p className="mileage-note">{total === 0 ? 'No runs recorded in this period. Your miles will appear here after your next Strava import.' : 'Your miles add up from day 1. Days without a run keep the total steady.'}</p>
-  </section>;
-}
+const dates = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+type RangeChoice = 30 | 90 | 'custom';
+type MileageState =
+  | { key: string; state: 'loading' }
+  | { key: string; state: 'error'; message: string }
+  | { key: string; state: 'ready'; days: MileageDay[]; refreshing: boolean };
 
 export default function RunningPage() {
-  const [range, setRange] = useState<MileageRange>(() => defaultMileageRange());
-  const [mileage, setMileage] = useState<MileageState>({ state: 'loading' });
+  const [{ range, choice }, setWindow] = useState<{ range: MileageRange; choice: RangeChoice }>(() => ({
+    range: recentMileageRange(DEFAULT_MILEAGE_DAYS), choice: DEFAULT_MILEAGE_DAYS,
+  }));
+  const [view, setView] = useState<MileageView>('weekly');
+  const [mileage, setMileage] = useState<MileageState>({ key: '', state: 'loading' });
   const activeRequest = useRef<AbortController | null>(null);
-  const heading = useRef<HTMLHeadingElement>(null);
+  const key = `${range.startDate}/${range.endDate}`;
 
   const load = useCallback(async () => {
     activeRequest.current?.abort();
     const controller = new AbortController();
     activeRequest.current = controller;
-    setMileage({ state: 'loading' });
+    setMileage(previous => previous.key === key && previous.state === 'ready'
+      ? { ...previous, refreshing: true } : { key, state: 'loading' });
     const timeout = globalThis.setTimeout(() => controller.abort(), 30_000);
     try {
       const days = await loadRunningMileage(controller.signal, range);
-      if (activeRequest.current === controller) {
-        setMileage({ state: 'ready', days });
-        heading.current?.focus();
-      }
+      if (activeRequest.current === controller) setMileage({ key, state: 'ready', days, refreshing: false });
     } catch (error) {
-      if (activeRequest.current === controller) setMileage({ state: 'error', message: controller.signal.aborted
+      if (activeRequest.current === controller) setMileage({ key, state: 'error', message: controller.signal.aborted
         ? 'Loading your mileage took too long. Please try again.'
         : error instanceof Error ? error.message : 'Your mileage could not be loaded. Please try again.' });
-    } finally { globalThis.clearTimeout(timeout); }
-  }, [range]);
+    } finally {
+      globalThis.clearTimeout(timeout);
+      if (activeRequest.current === controller) activeRequest.current = null;
+    }
+  }, [key, range]);
 
   useEffect(() => {
     void load();
     return () => { activeRequest.current?.abort(); activeRequest.current = null; };
   }, [load]);
 
+  function changeRange(next: MileageRange, nextChoice: RangeChoice) {
+    const sameRange = range.startDate === next.startDate && range.endDate === next.endDate;
+    setWindow({ range: sameRange ? range : next, choice: nextChoice });
+  }
+
+  const current = mileage.key === key ? mileage : { state: 'loading' } as const;
   return <div className="running-page">
-    <section className="hero running-hero" aria-labelledby="running-title">
-      <div className="eyebrow"><span className="little-line" /> YOUR WORKSPACE / 02</div>
-      <h1 id="running-title" tabIndex={-1} ref={heading}>See the miles <span>add up.</span></h1>
-      <p>Your running, one day at a time.<br />Choose a date window and see your cumulative mileage.</p>
-    </section>
-    <div className="date-window">
-      <DateRangePicker value={range} onChange={setRange} />
-      <button className="text-button" type="button" onClick={() => setRange(defaultMileageRange())}>Last 365 days</button>
+    <div className="running-overview">
+      <div>
+        <h1>Running</h1>
+        <p className="running-date-label">{dates.formatRange(parseMileageDate(range.startDate)!, parseMileageDate(range.endDate)!)}</p>
+      </div>
+      <div className="running-date-controls" role="group" aria-label="Date range">
+        {([30, 90] as const).map(count => <button key={count} type="button" className="running-range-button"
+          aria-pressed={choice === count} onClick={() => changeRange(recentMileageRange(count), count)}>Last {count} days</button>)}
+        <DateRangePicker value={range} selected={choice === 'custom'} onChange={value => changeRange(value, 'custom')} />
+      </div>
     </div>
-    {mileage.state === 'ready' ? <>
-      <MileageChart days={mileage.days} />
-      <div className="running-actions"><span>Imported from Strava · Runs only · Dates in your local time</span><button type="button" className="text-button" onClick={() => void load()}>Refresh mileage ↻</button></div>
-    </> : <section className="running-access" aria-labelledby="access-title" aria-busy={mileage.state === 'loading'}>
-      <span className="module-icon" aria-hidden="true">↗</span>
-      <h2 id="access-title">Your miles, in one place.</h2>
-      {mileage.state === 'loading' ? <p role="status">Loading your imported mileage…</p> : <>
-        <p role="alert" className="running-error">{mileage.message}</p>
-        <button className="primary-button retry-mileage" type="button" onClick={() => void load()}>Try again ↻</button>
+    {current.state === 'ready' ? <>
+      <RunningMileage key={key} days={current.days} view={view} onView={setView} />
+      <div className="running-actions">
+        <span>Imported from Strava · Runs only · Dates in your local time</span>
+        <button type="button" className="text-button" disabled={current.refreshing} onClick={() => void load()}>
+          {current.refreshing ? 'Refreshing mileage…' : 'Refresh mileage'}
+        </button>
+      </div>
+    </> : <section className="running-access" aria-label="Mileage status" aria-busy={current.state === 'loading'}>
+      {current.state === 'loading' ? <p role="status">Loading your imported mileage…</p> : <>
+        <p role="alert" className="running-error">{current.message}</p>
+        <button type="button" className="primary-button retry-mileage" onClick={() => void load()}>Try again</button>
       </>}
     </section>}
   </div>;

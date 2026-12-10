@@ -5,6 +5,8 @@ import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -18,14 +20,41 @@ import org.springframework.web.server.ResponseStatusException;
 
 @Repository
 class LedgerRepository {
-    private static final String ENTRY_SELECT = """
-            SELECT l.*, c.name AS category_name, m.id AS matched_manual_id,
-                ((m.id IS NOT NULL AND (m.manual_amount <> l.amount OR m.manual_currency IS DISTINCT FROM l.currency OR l.removed))
-                OR (l.matched_bank_id IS NOT NULL AND (b.amount <> l.amount OR b.currency IS DISTINCT FROM l.currency OR b.removed))) AS match_needs_review
+    private static final String MATCHED_EXPENSE_NEEDS_REVIEW = """
+            (l.matched_bank_id IS NOT NULL AND (b.amount <> l.amount OR b.currency IS DISTINCT FROM l.currency OR b.removed))
+            """;
+    private static final String PERSONAL = "(l.effective_treatment='PERSONAL' AND m.id IS NULL AND NOT l.split_needs_review)";
+    private static final String UNCATEGORIZED = """
+            (l.effective_treatment='PERSONAL' AND m.id IS NULL AND (
+                (l.split_amount IS NULL AND l.category_id IS NULL) OR EXISTS (SELECT 1 FROM budget_splits s
+                    WHERE s.entry_id=l.id AND NOT s.excluded AND s.category_id IS NULL)))
+            """;
+    private static final String REVIEW = "(l.split_needs_review OR " + MATCHED_EXPENSE_NEEDS_REVIEW + " OR " + UNCATEGORIZED + ")";
+    private static final String EXCLUDED_AMOUNT = """
+            CASE WHEN l.effective_treatment='SETTLEMENT' THEN l.amount
+                 WHEN l.effective_treatment='PERSONAL' AND l.hidden AND m.id IS NULL THEN l.amount
+                 WHEN %s THEN coalesce(parts.excluded,0)
+                 ELSE 0 END
+            """.formatted(PERSONAL);
+    private static final String ENTRY_COLUMNS = """
+            l.*, c.name AS category_name, m.id AS matched_manual_id,
+            ((m.id IS NOT NULL AND (m.manual_amount <> l.amount OR m.manual_currency IS DISTINCT FROM l.currency OR l.removed))
+                OR %s) AS match_needs_review,
+            CASE WHEN NOT l.hidden AND %s THEN CASE WHEN l.split_amount IS NULL THEN l.amount ELSE coalesce(parts.personal,0) END
+                 ELSE 0 END AS personal_amount
+            """.formatted(MATCHED_EXPENSE_NEEDS_REVIEW, PERSONAL);
+    private static final String ENTRY_FROM = """
             FROM budget_ledger l LEFT JOIN budget_categories c ON c.id=l.category_id
             LEFT JOIN budget_ledger_entries m ON m.matched_bank_id=l.id
             LEFT JOIN budget_ledger b ON b.id=l.matched_bank_id
+            LEFT JOIN LATERAL (
+                SELECT sum(amount) FILTER (WHERE excluded) AS excluded, sum(amount) FILTER (WHERE NOT excluded) AS personal
+                FROM budget_splits WHERE entry_id=l.id AND l.split_amount IS NOT NULL
+            ) parts ON true
             """;
+    private static final String ENTRY_SELECT = "SELECT " + ENTRY_COLUMNS + ENTRY_FROM;
+    private static final String MONTH_ENTRIES = "WHERE l.environment=? AND NOT l.removed AND NOT l.pending AND l.date>=? AND l.date<?\n";
+    private static final String ENTRY_ORDER = " ORDER BY l.date DESC,l.id LIMIT ? OFFSET ?";
     private static final String RULE_CANDIDATES = """
             SELECT id FROM budget_ledger WHERE environment=? AND merchant_key=? AND NOT removed AND NOT pending
                 AND NOT hidden AND NOT category_explicit AND split_amount IS NULL AND treatment='DEFAULT'
@@ -109,15 +138,45 @@ class LedgerRepository {
         });
     }
 
-    List<Entry> entries(LocalDate start, LocalDate end, boolean includeHidden, boolean uncategorized, int limit, int offset) {
-        return jdbc.query(ENTRY_SELECT + """
-                WHERE l.environment=? AND NOT l.removed AND NOT l.pending AND l.date>=? AND l.date<?
-                    AND (? OR NOT l.hidden)
-                    AND (NOT ? OR (l.effective_treatment='PERSONAL' AND m.id IS NULL AND (
-                        (l.split_amount IS NULL AND l.category_id IS NULL) OR EXISTS (SELECT 1 FROM budget_splits s
-                            WHERE s.entry_id=l.id AND NOT s.excluded AND s.category_id IS NULL))))
-                ORDER BY l.date DESC,l.id LIMIT ? OFFSET ?
-                """, LedgerRepository::entry, environment, start, end, includeHidden, uncategorized, limit, offset);
+    List<Entry> entries(LocalDate start, LocalDate end, Filters filters, int limit, int offset) {
+        var sql = new StringBuilder(ENTRY_SELECT).append(MONTH_ENTRIES);
+        var args = new ArrayList<Object>(List.of(environment, start, end));
+        switch (filters.mode()) {
+            case ALL -> { if (!filters.includeHidden()) sql.append(" AND NOT l.hidden"); }
+            case REVIEW -> sql.append(" AND NOT l.hidden AND ").append(REVIEW);
+            case EXCLUDED -> sql.append(" AND NOT l.hidden AND (").append(EXCLUDED_AMOUNT).append(") <> 0");
+            case HIDDEN -> sql.append(" AND l.hidden");
+        }
+        if (filters.uncategorized()) sql.append(" AND ").append(UNCATEGORIZED);
+        if (filters.category() != null || filters.categoryUnassigned()) {
+            sql.append(" AND NOT l.hidden AND ").append(PERSONAL).append(" AND l.currency=?");
+            args.add(filters.currency());
+            sql.append(" AND ((l.split_amount IS NULL AND l.category_id IS NOT DISTINCT FROM cast(? AS uuid))");
+            sql.append(" OR (l.split_amount IS NOT NULL AND EXISTS (SELECT 1 FROM budget_splits s WHERE s.entry_id=l.id");
+            sql.append(" AND NOT s.excluded AND s.category_id IS NOT DISTINCT FROM cast(? AS uuid))))");
+            args.addAll(Arrays.asList(filters.category(), filters.category()));
+        }
+        if (!filters.query().isEmpty()) {
+            sql.append(" AND (strpos(lower(concat_ws(' ',l.merchant_name,l.name,c.name)),lower(?))>0");
+            sql.append(" OR EXISTS (SELECT 1 FROM budget_splits s JOIN budget_categories sc ON sc.id=s.category_id");
+            sql.append(" WHERE s.entry_id=l.id AND NOT s.excluded AND strpos(lower(sc.name),lower(?))>0))");
+            args.addAll(List.of(filters.query(), filters.query()));
+        }
+        sql.append(ENTRY_ORDER);
+        args.addAll(List.of(limit, offset));
+        return jdbc.query(sql.toString(), LedgerRepository::entry, args.toArray());
+    }
+
+    Review review(LocalDate start, LocalDate end) {
+        var rows = jdbc.query("SELECT " + ENTRY_COLUMNS + ", count(*) OVER () AS review_count " + ENTRY_FROM + MONTH_ENTRIES
+                + " AND NOT l.hidden AND " + REVIEW + ENTRY_ORDER,
+                (result, row) -> new ReviewRow(result.getLong("review_count"), entry(result, row)), environment, start, end, 3, 0);
+        return new Review(rows.isEmpty() ? 0 : rows.getFirst().count(), rows.stream().map(ReviewRow::entry).toList());
+    }
+
+    BigDecimal excluded(LocalDate start, LocalDate end, String currency) {
+        return jdbc.queryForObject("SELECT coalesce(sum(" + EXCLUDED_AMOUNT + "),0) " + ENTRY_FROM + MONTH_ENTRIES
+                + " AND l.currency=?", BigDecimal.class, environment, start, end, currency);
     }
 
     private Entry entry(UUID id) {
@@ -280,13 +339,18 @@ class LedgerRepository {
                 r.getBoolean("hidden"), r.getBoolean("pending"), r.getBoolean("removed"), r.getString("effective_treatment"),
                 Treatment.valueOf(r.getString("treatment")),
                 r.getBigDecimal("split_amount") != null, r.getBoolean("split_needs_review"), r.getObject("matched_bank_id", UUID.class),
-                r.getObject("matched_manual_id", UUID.class), r.getBoolean("match_needs_review"));
+                r.getObject("matched_manual_id", UUID.class), r.getBoolean("match_needs_review"), r.getBigDecimal("personal_amount"));
     }
 
     private static ResponseStatusException conflict(String message) { return new ResponseStatusException(HttpStatus.CONFLICT, message); }
     static ResponseStatusException invalid(String message) { return new ResponseStatusException(HttpStatus.BAD_REQUEST, message); }
 
     enum Treatment { DEFAULT, PERSONAL, SETTLEMENT, TRANSFER, INCOME }
+    enum FilterMode { ALL, REVIEW, EXCLUDED, HIDDEN }
+    record Filters(FilterMode mode, boolean includeHidden, boolean uncategorized, UUID category, boolean categoryUnassigned,
+                   String currency, String query) {}
+    record Review(long count, List<Entry> transactions) {}
+    private record ReviewRow(long count, Entry entry) {}
     record Category(UUID id, String name, boolean archived) {}
     record Rule(String merchant, UUID categoryId) {}
     record Manual(LocalDate date, String name, BigDecimal amount, String currency, UUID categoryId, String note) {}
@@ -298,7 +362,7 @@ class LedgerRepository {
     record Entry(UUID id, String plaidId, String accountId, LocalDate date, String name, String merchantName, BigDecimal amount,
                  String currency, String unofficialCurrency, String note, UUID categoryId, String categoryName, boolean categoryExplicit,
                  boolean hidden, boolean pending, boolean removed, String treatment, Treatment classification, boolean split, boolean splitNeedsReview,
-                 UUID matchedBankId, UUID matchedManualId, boolean matchNeedsReview) {
+                 UUID matchedBankId, UUID matchedManualId, boolean matchNeedsReview, BigDecimal personalAmount) {
         @JsonProperty("amountDecimal") String amountDecimal() { return amount.stripTrailingZeros().toPlainString(); }
         boolean manual() { return plaidId == null; }
     }

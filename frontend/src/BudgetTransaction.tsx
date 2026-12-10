@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import BudgetDialog, { CategorySelect, useBudgetAction } from './BudgetDialog';
 import BudgetSplit, { amountPattern, amountUnits } from './BudgetSplit';
 import {
-  BudgetHttpError, classifyPayment, createManualExpense, deleteManualExpense, editManualExpense,
+  BudgetHttpError, budgetMoney, classifyPayment, createManualExpense, deleteManualExpense, editManualExpense,
   getBudgetCategories, getLedgerDetail, getMatchingPayments, matchPayment, savePaymentSplit, setPaymentHidden, unlinkPayment,
   type BudgetCategory, type Expense, type LedgerDetail, type LedgerEntry, type MerchantRule, type Treatment,
 } from './budget';
@@ -215,6 +215,11 @@ export default function BudgetTransaction({ id, month, onClose, onSaved, onEnded
       }}>Try again</button>
     </div> : !data ? <p role="status" className="budget-muted">Loading editor…</p> : <>
       {entry && <p className="budget-muted">{entry.date} · {entry.amountDecimal} {entry.currency ?? entry.unofficialCurrency} · {manual ? 'Manual expense' : 'Bank payment'}{entry.hidden ? ' · Hidden' : ''}</p>}
+      {entry && entry.personalAmount !== undefined && (entry.split || entry.treatment === 'SETTLEMENT' || entry.hidden || entry.matchedManualId) &&
+        <dl className="budget-accounting">
+          <div><dt>Counts toward personal spending</dt><dd>{budgetMoney(entry.personalAmount, entry.currency, entry.unofficialCurrency)}</dd></div>
+          <div><dt>Excluded from personal spending</dt><dd>{budgetMoney(entry.amount - entry.personalAmount, entry.currency, entry.unofficialCurrency)}</dd></div>
+        </dl>}
       {(!entry || manual) && <ExpenseForm month={month} entry={entry} categories={data.categories} busy={busy} onSave={expense =>
         mutate(() => entry ? editManualExpense(entry.id, expense) : createManualExpense(expense),
           entry ? 'Expense updated.' : 'Expense added.', expense.date)} />}
@@ -244,7 +249,7 @@ export default function BudgetTransaction({ id, month, onClose, onSaved, onEnded
           <button type="button" className="budget-secondary" disabled={busy} onClick={() =>
             mutate(() => setPaymentHidden(entry.id, !entry.hidden), entry.hidden ? 'Transaction restored.' : 'Payment hidden.')}
           >{entry.hidden ? 'Restore payment' : 'Hide payment'}</button>
-          {!entry.hidden && <p className="budget-muted">Hidden bank payments stay in your records. You can restore them from Show hidden.</p>}
+          {!entry.hidden && <p className="budget-muted">Hidden bank payments stay in your records. Use the Hidden filter to restore them.</p>}
         </div>}
         {manual && (confirmDelete ? <div className="budget-fields">
           <p className="budget-muted">Permanently delete this manual expense?{entry.matchedBankId ? ' Its bank payment will be unlinked.' : ''}</p>

@@ -1,8 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { defaultMileageRange, mileageDateValue, mileageRangeError, parseMileageDate, type MileageRange } from './running';
+import { mileageDateValue, mileageRangeError, parseMileageDate, recentMileageRange, type MileageRange } from './running';
 import './DateRangePicker.css';
 
-const readableDate = (value: string) => parseMileageDate(value)?.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) ?? 'Choose date';
 const monthStart = (date: Date) => new Date(date.getFullYear(), date.getMonth(), 1);
 const addDays = (date: Date, amount: number) => { const next = new Date(date); next.setDate(next.getDate() + amount); return next; };
 const addMonths = (date: Date, amount: number) => {
@@ -11,7 +10,11 @@ const addMonths = (date: Date, amount: number) => {
   return next;
 };
 
-export default function DateRangePicker({ value, onChange }: { value: MileageRange; onChange: (range: MileageRange) => void }) {
+export default function DateRangePicker({ value, selected, onChange }: {
+  value: MileageRange;
+  selected: boolean;
+  onChange: (range: MileageRange) => void;
+}) {
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(value);
   const [selecting, setSelecting] = useState<'start' | 'end'>('start');
@@ -24,7 +27,7 @@ export default function DateRangePicker({ value, onChange }: { value: MileageRan
   const trigger = useRef<HTMLButtonElement>(null);
   const moveFocus = useRef(false);
   const id = useId();
-  const today = defaultMileageRange().endDate;
+  const today = mileageDateValue(new Date());
   const todayDate = parseMileageDate(today)!;
   const months = compact ? [anchor] : [addMonths(anchor, -1), anchor];
 
@@ -116,7 +119,7 @@ export default function DateRangePicker({ value, onChange }: { value: MileageRan
     setFocusedDate(iso);
   };
   const preset = (count: number) => {
-    setPending({ startDate: mileageDateValue(addDays(todayDate, 1 - count)), endDate: today });
+    setPending(recentMileageRange(count, todayDate));
     setAnchor(monthStart(todayDate));
     setFocusedDate(today);
     setSelecting('start');
@@ -127,12 +130,9 @@ export default function DateRangePicker({ value, onChange }: { value: MileageRan
   const last = selecting === 'end' && hoverDate ? hoverDate : pending.endDate;
   const [paintStart, paintEnd] = last && last < first ? [last, first] : [first, last];
 
-  return <div className="date-range-picker">
-    <span className="range-label" id={`${id}-label`}>Date range</span>
-    <button type="button" className="range-trigger" ref={trigger} onClick={openCalendar} aria-label="Choose date range" aria-haspopup="dialog" aria-expanded={open} aria-controls={`${id}-dialog`}>
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3" /><path d="M7 3v4m10-4v4M3 11h18" /></svg>
-      <span className="range-trigger-dates"><span>{readableDate(value.startDate)}</span><span className="range-separator" aria-hidden="true">—</span><span>{readableDate(value.endDate)}</span></span>
-      <span className="range-chevron" aria-hidden="true">⌄</span>
+  return <>
+    <button type="button" className="running-range-button" ref={trigger} onClick={openCalendar} aria-label="Custom date range" aria-haspopup="dialog" aria-expanded={open} aria-controls={`${id}-dialog`} aria-pressed={selected}>
+      Custom
     </button>
     <dialog className="range-dialog" ref={dialog} id={`${id}-dialog`} aria-labelledby={`${id}-title`} aria-describedby={`${id}-hint`}
       onCancel={event => { event.preventDefault(); close(); }} onClose={() => setOpen(false)}
@@ -142,7 +142,7 @@ export default function DateRangePicker({ value, onChange }: { value: MileageRan
         if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) close();
       }}
       onKeyDown={event => { if (event.key === 'Enter' && event.target instanceof HTMLInputElement) { event.preventDefault(); apply(); } }}>
-      <header className="range-dialog-header"><div><div className="eyebrow">A LITTLE PERSPECTIVE</div><h2 id={`${id}-title`}>Choose your dates</h2></div><button type="button" className="calendar-nav-button" aria-label="Close calendar" onClick={close}>×</button></header>
+      <header className="range-dialog-header"><h2 id={`${id}-title`}>Choose your dates</h2><button type="button" className="calendar-nav-button" aria-label="Close calendar" onClick={close}>×</button></header>
       <div className="range-dialog-body">
         <div className="range-date-fields">
           <div className={'range-date-field ' + (selecting === 'start' ? 'active' : '')}><label htmlFor={`${id}-start`}>Start date</label><input id={`${id}-start`} type="text" placeholder="YYYY-MM-DD" autoComplete="off" spellCheck={false} value={pending.startDate} aria-invalid={Boolean(error)} aria-describedby={error ? `${id}-error` : undefined} onFocus={() => { setSelecting('start'); setHoverDate(null); }} onChange={event => updateField('startDate', event.target.value)} /></div>
@@ -182,5 +182,5 @@ export default function DateRangePicker({ value, onChange }: { value: MileageRan
       </div>
       <footer className="range-dialog-footer"><span>Start and end dates are included.</span><div><button type="button" className="range-cancel" onClick={close}>Cancel</button><button type="button" className="primary-button" onClick={apply}>Apply dates ↗</button></div></footer>
     </dialog>
-  </div>;
+  </>;
 }

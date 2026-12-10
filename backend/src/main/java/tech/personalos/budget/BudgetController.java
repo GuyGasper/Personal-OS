@@ -8,6 +8,8 @@ import java.util.List;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 import static tech.personalos.budget.LedgerRepository.invalid;
@@ -88,10 +90,22 @@ class BudgetController {
     @GetMapping("/transactions")
     Transactions transactions(@RequestParam String month, @RequestParam(defaultValue="50") int limit,
                               @RequestParam(defaultValue="0") int offset, @RequestParam(defaultValue="false") boolean includeHidden,
-                              @RequestParam(defaultValue="false") boolean uncategorized) {
+                              @RequestParam(defaultValue="false") boolean uncategorized,
+                              @RequestParam(defaultValue="ALL") LedgerRepository.FilterMode filter,
+                              @RequestParam(defaultValue="") String category, @RequestParam(defaultValue="USD") String currency,
+                              @RequestParam(defaultValue="") String q) {
         LocalDate start = month(month);
         pagination(limit, offset);
-        return new Transactions(ledger.entries(start, start.plusMonths(1), includeHidden, uncategorized, limit, offset), limit, offset);
+        currency(currency);
+        if (q.length() > 256 || q.contains("\0")) throw invalid("Invalid transaction search");
+        UUID categoryId = null;
+        boolean categoryUnassigned = "uncategorized".equals(category);
+        if (!category.isEmpty() && !categoryUnassigned) {
+            try { categoryId = UUID.fromString(category); }
+            catch (IllegalArgumentException failure) { throw invalid("Invalid transaction category"); }
+        }
+        var filters = new LedgerRepository.Filters(filter, includeHidden, uncategorized, categoryId, categoryUnassigned, currency, q.strip());
+        return new Transactions(ledger.entries(start, start.plusMonths(1), filters, limit, offset), limit, offset);
     }
 
     @GetMapping("/transactions/{id}")
@@ -199,12 +213,14 @@ class BudgetController {
     }
 
     @GetMapping("/summary")
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     Summary summary(@RequestParam String month, @RequestParam(defaultValue="USD") String currency) {
         LocalDate start = month(month);
+        LocalDate end = start.plusMonths(1);
         currency(currency);
-        var categories = ledger.spending(start, start.plusMonths(1), currency);
+        var categories = ledger.spending(start, end, currency);
         var spent = categories.stream().map(LedgerRepository.CategorySpending::spent).reduce(BigDecimal.ZERO, BigDecimal::add);
-        return new Summary(month, currency, spent, categories);
+        return new Summary(month, currency, spent, categories, ledger.excluded(start, end, currency), ledger.review(start, end));
     }
     @ExceptionHandler(PlaidFailure.class)
     ResponseEntity<Error> plaidError(PlaidFailure e) {
@@ -267,7 +283,8 @@ class BudgetController {
     record RuleResult(long matchedTransactions) {}
     record Transactions(List<LedgerRepository.Entry> transactions, int limit, int offset) {}
     record BankTransactions(List<BudgetRepository.BankTransaction> transactions, int limit, int offset) {}
-    record Summary(String month, String currency, BigDecimal spent, List<LedgerRepository.CategorySpending> categories) {}
+    record Summary(String month, String currency, BigDecimal spent, List<LedgerRepository.CategorySpending> categories,
+                   BigDecimal excluded, LedgerRepository.Review review) {}
     record Error(String code) {}
     record Problem(String message) {}
 }

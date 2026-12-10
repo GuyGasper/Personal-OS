@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 test.use({ timezoneId: 'America/Chicago' });
+test.beforeEach(async ({ page }) => { await page.route('https://fonts.googleapis.com/**', route => route.abort()); });
 
 test('opens the private ledger from the workspace and keeps bank amounts separate from spending', async ({ page }) => {
   await page.clock.install({ time: new Date('2026-12-05T18:00:00Z') });
@@ -16,7 +17,7 @@ test('opens the private ledger from the workspace and keeps bank amounts separat
     unofficialCurrency: null, categoryName: null, split: false, splitNeedsReview: false, matchedManualId: null, matchNeedsReview: false };
   let hidden = false;
   const food = () => ({ ...entry, id: 'food', name: 'Pet food', amount: 60, amountDecimal: '60',
-    classification: 'DEFAULT', treatment: 'PERSONAL', split: true, hidden });
+    classification: 'DEFAULT', treatment: 'PERSONAL', split: true, hidden, personalAmount: hidden ? 0 : 30 });
   await page.route('**/api/budget/accounts', route => route.fulfill({ json: [{ id: 'checking', name: 'Checking', mask: '1234' }] }));
   await page.route('**/api/budget/plaid/items', route => route.fulfill({ json: [] }));
   await page.route('**/api/budget/categories', route => route.fulfill({ json: [{ id: 'pets', name: 'Pets', archived: false }] }));
@@ -32,17 +33,19 @@ test('opens the private ledger from the workspace and keeps bank amounts separat
   await page.route('**/api/budget/summary?*', route => {
     const month = new URL(route.request().url()).searchParams.get('month');
     return route.fulfill({ json: { month, currency: 'USD', spent: month === '2026-12' ? (hidden ? 50 : 80) : 0,
+      excluded: month === '2026-12' ? (hidden ? 80 : 50) : 0, review: { count: 0, transactions: [] },
       categories: month === '2026-12' ? [
         ...(!hidden ? [{ categoryId: 'pets', name: 'Pets', spent: 30 }] : []), { categoryId: 'home', name: 'Household', spent: 50 },
       ] : [] } });
   });
   await page.route('**/api/budget/transactions?*', route => {
     const query = new URL(route.request().url()).searchParams;
-    return route.fulfill({ json: { transactions: query.get('month') === '2026-12' ? [
-      ...(!hidden || query.get('includeHidden') === 'true' ? [food()] : []),
+    const filter = query.get('filter');
+    return route.fulfill({ json: { transactions: query.get('month') !== '2026-12' ? [] : filter === 'HIDDEN' ? (hidden ? [food()] : []) : [
+      ...(!hidden ? [food()] : []),
       { ...entry, id: 'partner', plaidId: null, accountId: null, name: 'Supplies', amount: 50, treatment: 'PERSONAL', categoryName: 'Household' },
       { ...entry, id: 'payment', name: 'Partner payment', amount: 20, treatment: 'SETTLEMENT' },
-    ] : [] } });
+    ] } });
   });
   await page.goto('/');
   await page.getByRole('link', { name: /Budgeting/ }).click();
@@ -57,19 +60,23 @@ test('opens the private ledger from the workspace and keeps bank amounts separat
   await expect(transactions.getByRole('listitem').filter({ hasText: 'Supplies' })).toContainText('Manual expense');
   await expect(transactions.getByRole('listitem').filter({ hasText: 'Partner payment' })).toContainText('Settlement');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-  const ledgerTotal = page.getByRole('region', { name: 'Personal spending' });
+  const overview = page.getByRole('region', { name: 'Personal spending' });
+  const ledgerTotal = overview.locator('.budget-total');
+  await expect(overview).toContainText('$50.00 excluded from spending');
   const editFood = page.getByRole('button', { name: 'Edit Pet food' });
   const dialog = page.getByRole('dialog');
   await editFood.click();
   await dialog.getByRole('button', { name: 'Hide payment' }).click();
   await expect(ledgerTotal).toContainText('$50.00');
+  await expect(overview).toContainText('$80.00 excluded from spending');
   await expect(editFood).toHaveCount(0);
-  await page.getByLabel('Show hidden').check();
+  const transactionFilters = page.getByRole('group', { name: 'Transaction filters' });
+  await transactionFilters.getByRole('button', { name: 'Hidden', exact: true }).click();
   await expect(transactions.getByRole('listitem').filter({ hasText: 'Pet food' })).toContainText('Hidden');
   await editFood.click();
   await dialog.getByRole('button', { name: 'Restore payment' }).click();
   await expect(ledgerTotal).toContainText('$80.00');
-  await page.getByLabel('Show hidden').uncheck();
+  await transactionFilters.getByRole('button', { name: 'All', exact: true }).click();
   await expect(editFood).toBeVisible();
   await page.getByLabel('Month', { exact: true }).fill('2026-11');
   await expect(page.getByText('No transactions for November 2026.')).toBeVisible();
@@ -169,7 +176,7 @@ test('signs in, reloads with the real session cookie, and signs out', async ({ p
     await expect(page.getByRole('alert')).toHaveText('That budgeting access token is incorrect.');
     await page.getByLabel('Budgeting access token').fill(token!);
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-    await expect(page.getByText('Browser test expense')).toBeVisible();
+    await expect(page.getByRole('list', { name: 'Monthly transactions' }).getByText('Browser test expense')).toBeVisible();
     expect((await context.cookies()).find(cookie => cookie.name === '__Host-personal-os-budget')).toMatchObject({
       httpOnly: true, secure: true, sameSite: 'Strict', path: '/',
     });
@@ -226,6 +233,9 @@ test('manages categories and rules, and adds, splits, edits, and removes a manua
   await dialog.getByLabel('Note (optional)').fill('My share of a shared purchase');
   await dialog.getByRole('button', { name: 'Add expense', exact: true }).click();
   await expect(ledgerTotal).toContainText('$75.25');
+  const breakdown = page.getByRole('region', { name: 'By category' });
+  await breakdown.getByRole('button', { name: new RegExp(renamed) }).click();
+  await expect(page.getByRole('button', { name: `Clear ${renamed} category filter` })).toBeVisible();
   const edit = page.getByRole('button', { name: 'Edit Pet supplies reimbursement' });
   await edit.click();
   await expect(dialog.getByLabel('Note (optional)')).toHaveValue('My share of a shared purchase');
@@ -247,13 +257,22 @@ test('manages categories and rules, and adds, splits, edits, and removes a manua
   await dialog.getByRole('button', { name: 'Remove split' }).click();
   await edit.click();
   await dialog.getByLabel('Amount (USD)', { exact: true }).fill('50.55');
+  await dialog.getByRole('combobox', { name: 'Category', exact: true }).selectOption('');
   await dialog.getByRole('button', { name: 'Save expense' }).click();
   await expect(ledgerTotal).toContainText('$50.55');
-  await edit.click();
+  const review = page.getByRole('region', { name: 'Needs review', exact: true });
+  await review.getByRole('button', { name: 'Review transactions' }).click();
+  const search = page.getByRole('searchbox', { name: 'Search transactions' });
+  await search.fill('no such payment');
+  await expect(page.getByText('No matching transactions.')).toBeVisible();
+  await search.fill('PET supplies');
+  await expect(edit).toBeVisible();
+  await review.getByRole('button', { name: /Pet supplies reimbursement/ }).click();
   await dialog.getByRole('button', { name: 'Delete expense' }).click();
   await dialog.getByRole('button', { name: 'Cancel deletion' }).click();
   await dialog.getByRole('button', { name: 'Delete expense' }).click();
   await dialog.getByRole('button', { name: 'Delete permanently' }).click();
   await expect(ledgerTotal).toContainText('$0.00');
+  await expect(review).toContainText('You’re caught up');
   await expect(edit).toHaveCount(0);
 });

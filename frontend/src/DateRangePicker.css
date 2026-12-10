@@ -1,17 +1,8 @@
-.date-range-picker { flex: 1; min-width: 0; }
-.range-label { display: block; margin-bottom: 8px; font-size: 11px; color: #60735f; }
-.range-trigger { width: 100%; display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 11px 14px; border: 1px solid #d5dfce; border-radius: 7px; background: #fffefb; color: #233a30; cursor: pointer; text-align: left; }
-.range-trigger:hover { border-color: #819876; }
-.range-trigger > svg { flex: none; color: #75866b; }
-.range-trigger-dates { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 13px; line-height: 1.5; }
-.range-separator { color: #8e9d82; }
-.range-chevron { margin-left: auto; color: #75866b; }
 .range-dialog { width: 690px; max-width: calc(100% - 44px); max-height: 90dvh; margin: auto; padding: 0; border: 1px solid #dce4d4; border-radius: 16px; background: #fffefb; color: #233a30; box-shadow: 0 24px 90px #213e302b; }
 .range-dialog[open] { display: flex; flex-direction: column; }
 .range-dialog::backdrop { background: #213e3045; backdrop-filter: blur(2px); }
 .range-dialog-header { display: flex; align-items: center; justify-content: space-between; padding: 23px 26px 19px; flex-shrink: 0; }
-.range-dialog-header .eyebrow { font-size: 8px; letter-spacing: 1.7px; }
-.range-dialog h2 { font-family: Manrope, sans-serif; font-size: 23px; font-weight: 650; letter-spacing: -.8px; margin-top: 8px; }
+.range-dialog h2 { font-family: Manrope, sans-serif; font-size: 23px; font-weight: 650; letter-spacing: -.8px; }
 .calendar-nav-button { display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border: 1px solid #e0e6d9; border-radius: 8px; background: #fffefb; color: #60735f; font-size: 23px; cursor: pointer; }
 .calendar-nav-button:hover:not(:disabled) { background: #edf2e6; border-color: #c5d1bb; }
 .calendar-nav-button:disabled { opacity: .3; cursor: default; }
@@ -49,9 +40,6 @@
 .range-dialog-footer > div { display: flex; align-items: center; gap: 14px; }
 .range-cancel { background: transparent; border: 0; padding: 10px 0; color: #65765b; cursor: pointer; font-size: 12px; }
 @media (max-width: 620px) {
-  .date-range-picker { flex-basis: 100%; }
-  .range-trigger { padding: 11px; gap: 10px; }
-  .range-trigger-dates { gap: 5px; font-size: 12px; }
   .range-dialog { max-width: calc(100% - 28px); border-radius: 14px; }
   .range-dialog-header { padding: 20px 18px 16px; }
   .range-dialog h2 { font-size: 21px; }

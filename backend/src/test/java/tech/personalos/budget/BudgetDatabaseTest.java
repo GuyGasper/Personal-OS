@@ -239,11 +239,21 @@ class BudgetDatabaseTest {
         String manual = manual("50", household, "2026-12-02");
         call(204, "PUT", "/transactions/" + settlement + "/classification", "{\"treatment\":\"SETTLEMENT\"}");
         assertEquals(80, spent());
-        assertEquals(60, call(200, "GET", "/transactions/" + food, null).path("entry").path("amount").asInt());
+        var foodEntry = call(200, "GET", "/transactions/" + food, null).path("entry");
+        assertEquals(60, foodEntry.path("amount").asInt());
+        assertEquals(30, foodEntry.path("personalAmount").asInt());
+        assertEquals(50, call(200, "GET", "/summary?month=2026-12", null).path("excluded").asInt());
+        String transactions = "/transactions?month=2026-12";
+        assertEquals(2, call(200, "GET", transactions + "&filter=EXCLUDED", null).path("transactions").size());
+        assertEquals(food, call(200, "GET", transactions + "&category=" + pets + "&q=pEtS", null)
+                .path("transactions").get(0).path("id").asText());
         assertTrue(call(200, "GET", "/transactions/" + manual, null).path("entry").path("accountId").isNull());
         assertEquals(2, call(200, "GET", "/bank-transactions?month=2026-12", null).path("transactions").size());
         call(204, "PUT", "/transactions/" + food + "/visibility", "{\"hidden\":true}");
         assertEquals(50, spent());
+        assertEquals(80, call(200, "GET", "/summary?month=2026-12", null).path("excluded").asInt());
+        assertEquals(food, call(200, "GET", transactions + "&filter=HIDDEN", null).path("transactions").get(0).path("id").asText());
+        assertEquals(0, call(200, "GET", transactions + "&category=" + pets, null).path("transactions").size());
         assertEquals(2, call(200, "GET", "/transactions?month=2026-12", null).path("transactions").size());
         assertEquals(3, call(200, "GET", "/transactions?month=2026-12&includeHidden=true", null).path("transactions").size());
         call(204, "PUT", "/transactions/" + food + "/visibility", "{\"hidden\":false}");
@@ -258,10 +268,37 @@ class BudgetDatabaseTest {
         assertEquals(pets, corrected.path("splits").get(0).path("categoryId").asText());
         assertEquals("30", corrected.path("splits").get(0).path("amountDecimal").asText());
         assertEquals(50, spent());
+        assertEquals(food, call(200, "GET", transactions + "&filter=REVIEW", null).path("transactions").get(0).path("id").asText());
         call(204, "PUT", "/transactions/" + food + "/split", """
                 {"parts":[{"amount":"30.5","categoryId":"%s"},{"amount":"30.5","excluded":true}]}
                 """.formatted(pets));
         assertEquals("80.5000", call(200, "GET", "/summary?month=2026-12", null).path("spent").decimalValue().setScale(4).toPlainString());
+    }
+
+    @Test
+    void overviewReviewCountsTheMonthAndFiltersBeforePagination() throws Exception {
+        String groceries = category("Groceries");
+        String older = call(201, "POST", "/transactions/manual", """
+                {"name":"Corner market 50% off","date":"2026-12-01","amount":3,"currency":"USD"}
+                """).path("entry").path("id").asText();
+        for (int day = 2; day <= 5; day++) {
+            call(201, "POST", "/transactions/manual", """
+                    {"name":"Newer market purchase","date":"2026-12-0%d","amount":4,"currency":"USD"}
+                    """.formatted(day));
+        }
+        var review = call(200, "GET", "/summary?month=2026-12", null).path("review");
+        assertEquals(5, review.path("count").asInt());
+        assertEquals(3, review.path("transactions").size());
+        assertEquals("2026-12-05", review.path("transactions").get(0).path("date").asText());
+        String transactions = "/transactions?month=2026-12&limit=1";
+        assertEquals(older, call(200, "GET", transactions + "&category=uncategorized&q=50%25", null)
+                .path("transactions").get(0).path("id").asText());
+        assertEquals(0, call(200, "GET", transactions + "&q=not%25present", null).path("transactions").size());
+        call(204, "PUT", "/transactions/" + older + "/classification", """
+                {"treatment":"PERSONAL","categoryId":"%s"}
+                """.formatted(groceries));
+        assertEquals(4, call(200, "GET", "/summary?month=2026-12", null).path("review").path("count").asInt());
+        assertEquals(0, call(200, "GET", transactions + "&filter=REVIEW&q=50%25", null).path("transactions").size());
     }
 
     @Test

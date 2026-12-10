@@ -1,5 +1,8 @@
-export type MileageDay = { day: number; date: Date; miles: number; total: number };
+export type MileageDay = { date: Date; miles: number; total: number };
 export type MileageRange = { startDate: string; endDate: string };
+export type MileageWeek = { first: number; last: number; miles: number; daysRun: number };
+export type MileageView = 'weekly' | 'cumulative';
+export const DEFAULT_MILEAGE_DAYS = 90;
 const METERS_PER_MILE = 1609.344;
 const MAX_DAYS = 36_600;
 
@@ -7,9 +10,9 @@ export function mileageDateValue(date: Date): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }
 
-export function defaultMileageRange(now = new Date()): MileageRange {
+export function recentMileageRange(count: number, now = new Date()): MileageRange {
   const start = new Date(now);
-  start.setDate(start.getDate() - 364);
+  start.setDate(start.getDate() + 1 - count);
   return { startDate: mileageDateValue(start), endDate: mileageDateValue(now) };
 }
 
@@ -32,7 +35,7 @@ export function mileageRangeError(range: MileageRange): string | null {
   if (!start || !end) return 'Enter valid start and end dates.';
   const count = dayCount(start, end);
   if (count < 1) return 'Start date must be on or before end date.';
-  if (range.endDate > defaultMileageRange().endDate) return 'End date cannot be in the future.';
+  if (range.endDate > mileageDateValue(new Date())) return 'End date cannot be in the future.';
   if (count > MAX_DAYS) return 'Choose a date range of 36,600 days or fewer.';
   return null;
 }
@@ -65,7 +68,23 @@ export async function loadRunningMileage(signal: AbortSignal, range: MileageRang
     const miles = item.distanceMeters / METERS_PER_MILE;
     total += miles;
     if (!Number.isFinite(total)) throw invalid();
-    return { day: index + 1, date, miles, total };
+    return { date, miles, total };
   });
   return days;
+}
+
+export function summarizeMileage(days: MileageDay[]) {
+  const total = days.at(-1)?.total ?? 0;
+  const weeks: MileageWeek[] = [];
+  let daysRun = 0;
+  days.forEach(({ date, miles }, index) => {
+    if (index === 0 || date.getDay() === 1) weeks.push({ first: index, last: index, miles: 0, daysRun: 0 });
+    const week = weeks[weeks.length - 1];
+    const ran = miles > 0 ? 1 : 0;
+    week.last = index;
+    week.miles += miles;
+    week.daysRun += ran;
+    daysRun += ran;
+  });
+  return { total, daysRun, average: days.length >= 7 ? total * (7 / days.length) : null, weeks };
 }

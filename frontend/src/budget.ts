@@ -2,6 +2,7 @@ export type BudgetSession = { environment: 'sandbox' | 'production' };
 export type Treatment = 'DEFAULT' | 'PERSONAL' | 'SETTLEMENT' | 'TRANSFER' | 'INCOME';
 export type BudgetCategory = { id: string; name: string; archived: boolean };
 export type MerchantRule = { merchant: string; categoryId: string };
+export type LedgerFilter = 'ALL' | 'REVIEW' | 'EXCLUDED' | 'HIDDEN';
 
 export type LedgerEntry = {
   id: string;
@@ -25,10 +26,18 @@ export type LedgerEntry = {
   matchedBankId: string | null;
   matchedManualId: string | null;
   matchNeedsReview: boolean;
+  personalAmount?: number;
 };
 
 type CategorySpending = { categoryId: string | null; name: string | null; spent: number };
-export type BudgetSummary = { month: string; currency: string; spent: number; categories: CategorySpending[] };
+export type BudgetSummary = {
+  month: string;
+  currency: string;
+  spent: number;
+  categories: CategorySpending[];
+  excluded?: number;
+  review?: { count: number; transactions: LedgerEntry[] };
+};
 export type BankConnection = {
   id: string;
   lastSuccessAt: string | null;
@@ -61,6 +70,14 @@ async function budgetFetch<T>(path: string, options: RequestInit = {}): Promise<
 }
 
 const mutationHeaders = { 'X-Budget-Request': '1' };
+
+export function budgetMoney(amount: number, currency: string | null, unofficialCurrency?: string | null) {
+  if (currency && /^[A-Z]{3}$/.test(currency)) {
+    return new Intl.NumberFormat(undefined, { style: 'currency', currency, currencyDisplay: currency === 'USD' ? 'symbol' : 'code' }).format(amount);
+  }
+  return `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 4 }).format(amount)} ${unofficialCurrency ?? ''}`.trim();
+}
+
 export const getBudgetSession = (signal: AbortSignal) => budgetFetch<BudgetSession>('/session', { signal });
 export const startBudgetSession = (token: string) => budgetFetch<BudgetSession>('/session', {
   method: 'POST', headers: { ...mutationHeaders, Authorization: `Bearer ${token}` },
@@ -112,20 +129,24 @@ export const cancelBankLink = (id: string) => budgetFetch<void>(`/plaid/link-flo
 export const syncBank = (id: string) =>
   budgetPost<{ changes: number; transactionsReady: boolean }>(`/plaid/items/${encodeURIComponent(id)}/sync`);
 
-export function loadBudget(month: string, offset: number, limit: number, includeHidden: boolean, uncategorized: boolean, signal: AbortSignal) {
+export function loadBudgetMonth(month: string, signal: AbortSignal) {
   const monthQuery = new URLSearchParams({ month });
-  const transactionQuery = new URLSearchParams({ month, offset: String(offset), limit: String(limit + 1),
-    includeHidden: String(includeHidden), uncategorized: String(uncategorized) });
   return Promise.all([
     budgetFetch<BudgetSummary>(`/summary?${monthQuery}`, { signal }),
-    budgetFetch<Transactions>(`/transactions?${transactionQuery}`, { signal }),
     budgetFetch<Account[]>('/accounts', { signal }),
-  ]).then(([summary, { transactions }, accounts]) => ({
+  ]).then(([summary, accounts]) => ({
     summary,
-    transactions: transactions.slice(0, limit),
-    hasMore: transactions.length > limit,
     accounts: new Map(accounts.map(account => [account.id, account.mask ? `${account.name} ••${account.mask}` : account.name])),
   }));
 }
 
-export type BudgetView = Awaited<ReturnType<typeof loadBudget>>;
+export function loadBudgetTransactions(month: string, offset: number, limit: number, filter: LedgerFilter,
+  category: string, query: string, signal: AbortSignal) {
+  const params = new URLSearchParams({ month, offset: String(offset), limit: String(limit + 1), filter, category, q: query });
+  return budgetFetch<Transactions>(`/transactions?${params}`, { signal }).then(({ transactions }) => ({
+    transactions: transactions.slice(0, limit), hasMore: transactions.length > limit,
+  }));
+}
+
+export type BudgetMonth = Awaited<ReturnType<typeof loadBudgetMonth>>;
+export type BudgetTransactions = Awaited<ReturnType<typeof loadBudgetTransactions>>;

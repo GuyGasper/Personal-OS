@@ -134,6 +134,15 @@
 .budget-accounting { margin: 0 0 12px; padding: 8px 10px; border-radius: 8px; background: #edf2e8; font-size: 13px; }
 .budget-accounting div { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 3px 0; }
 .budget-accounting dd { margin: 0; white-space: nowrap; font-weight: 700; font-variant-numeric: tabular-nums; }
+.budget-settlement-totals, .budget-settlement-record { margin-top: 12px; }
+.budget-settlement-balance {
+  margin-top: 8px;
+  color: #264738;
+  font: 750 clamp(17px, 3vw, 24px)/1.3 Manrope, sans-serif;
+  overflow-wrap: anywhere;
+}
+.budget-settlement-items .budget-settings-list { margin-top: 0; }
+.budget-settlement-items strong { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .budget-edit-section { border-top: 1px solid #dfe5d9; margin-top: 17px; padding-top: 15px; display: grid; gap: 10px; }
 .budget-edit-section h3 { font-family: Manrope, sans-serif; font-size: 15px; line-height: 1.4; margin: 0; }
 .budget-edit-section > button { justify-self: start; }

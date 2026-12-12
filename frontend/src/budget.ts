@@ -1,6 +1,7 @@
 export type BudgetSession = { environment: 'sandbox' | 'production' };
 export type Treatment = 'DEFAULT' | 'PERSONAL' | 'SETTLEMENT' | 'TRANSFER' | 'INCOME';
 export type BudgetCategory = { id: string; name: string; archived: boolean };
+export type BudgetPerson = { id: string; name: string; archived: boolean };
 export type MerchantRule = { merchant: string; categoryId: string };
 export type LedgerFilter = 'ALL' | 'REVIEW' | 'EXCLUDED' | 'HIDDEN';
 
@@ -48,10 +49,20 @@ export type BankConnection = {
 export type BankLinkFlow = { id: string; linkToken: string; expiration: string };
 type Account = { id: string; name: string; mask: string | null };
 type Transactions = { transactions: LedgerEntry[] };
-export type SplitChange = { amount: string; categoryId: string | null; excluded: boolean };
+export type SplitChange = { amount: string; categoryId: string | null; excluded: boolean; personId?: string | null };
 type LedgerSplit = Omit<SplitChange, 'amount'> & { amountDecimal: string };
-export type LedgerDetail = { entry: LedgerEntry; splits: LedgerSplit[] };
-export type Expense = { date: string; name: string; amount: string; currency: string; categoryId: string | null; note: string };
+export type LedgerDetail = { entry: LedgerEntry; splits: LedgerSplit[]; payToId?: string | null; settledPeople?: string[] };
+export type Expense = { date: string; name: string; amount: string; currency: string; categoryId: string | null; note: string; payToId?: string | null };
+export type SettlementLine = { entryId: string; date: string; name: string; kind: 'SHARED' | 'MANUAL'; amount: number };
+export type SettlementReview = {
+  person: BudgetPerson; lines: SettlementLine[]; sharedAmount: number; manualAmount: number; netAmount: number; reviewKey: string;
+};
+export type Settlement = {
+  id: string; personId: string; personName: string; status: 'PENDING' | 'PAID' | 'CANCELED'; netAmount: number;
+  createdAt: string; paidAt: string | null; bankEntryId: string | null;
+};
+export type SettlementDetail = { settlement: Settlement; lines: SettlementLine[] };
+export type SettlementPayment = { id: string; date: string; name: string; amount: number };
 
 export class BudgetHttpError extends Error {
   constructor(readonly status: number, readonly code?: string, readonly problem?: string) { super(`Budgeting request failed (${status})`); }
@@ -94,6 +105,23 @@ function budgetWrite<T>(method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: strin
 const budgetPost = <T,>(path: string, body?: object) => budgetWrite<T>('POST', path, body);
 
 export const getBudgetCategories = (signal: AbortSignal) => budgetFetch<BudgetCategory[]>('/categories', { signal });
+export const getBudgetPeople = (signal: AbortSignal) => budgetFetch<BudgetPerson[]>('/people', { signal });
+export const createBudgetPerson = (name: string) => budgetPost<BudgetPerson>('/people', { name });
+export const editBudgetPerson = (id: string, changes: { name?: string; archived?: boolean }) =>
+  budgetWrite<BudgetPerson>('PATCH', '/people/' + id, changes);
+export const getSettlementHistory = (offset: number, limit: number, signal: AbortSignal) =>
+  budgetFetch<Settlement[]>('/settlements?' + new URLSearchParams({ offset: String(offset), limit: String(limit) }), { signal });
+export const getSettlementReview = (personId: string, signal: AbortSignal) =>
+  budgetFetch<SettlementReview>('/settlements/review/' + personId, { signal });
+export const createSettlement = (personId: string, reviewKey: string) =>
+  budgetPost<Settlement>('/settlements', { personId, reviewKey });
+export const getSettlementDetail = (id: string, signal: AbortSignal) =>
+  budgetFetch<SettlementDetail>('/settlements/' + id, { signal });
+export const getSettlementPayments = (id: string, signal: AbortSignal) =>
+  budgetFetch<SettlementPayment[]>('/settlements/' + id + '/payments', { signal });
+export const paySettlement = (id: string, bankEntryId: string | null) =>
+  budgetWrite<Settlement>('PUT', '/settlements/' + id + '/paid', { bankEntryId });
+export const cancelSettlement = (id: string) => budgetWrite<void>('PUT', '/settlements/' + id + '/cancel');
 export const createBudgetCategory = (name: string) => budgetPost<BudgetCategory>('/categories', { name });
 export const editBudgetCategory = (id: string, changes: { name?: string; archived?: boolean }) =>
   budgetWrite<BudgetCategory>('PATCH', `/categories/${id}`, changes);

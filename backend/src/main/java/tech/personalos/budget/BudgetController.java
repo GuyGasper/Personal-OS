@@ -22,14 +22,16 @@ class BudgetController {
     private final BudgetRepository repository;
     private final LedgerRepository ledger;
     private final BudgetLinkFlows linkFlows;
+    private final SettlementRepository settlements;
 
     BudgetController(BudgetSettings settings, PlaidService plaid, BudgetRepository repository, LedgerRepository ledger,
-                     BudgetLinkFlows linkFlows) {
+                     BudgetLinkFlows linkFlows, SettlementRepository settlements) {
         this.settings = settings;
         this.plaid = plaid;
         this.repository = repository;
         this.ledger = ledger;
         this.linkFlows = linkFlows;
+        this.settlements = settlements;
     }
     @PostMapping("/plaid/link-token")
     PlaidService.LinkToken linkToken() {
@@ -152,8 +154,9 @@ class BudgetController {
             if (part == null) throw invalid("Invalid split part");
             boolean excluded = Boolean.TRUE.equals(part.excluded());
             if (excluded && part.categoryId() != null) throw invalid("An excluded share cannot have a category");
+            if (!excluded && part.personId() != null) throw invalid("Only an excluded share can be assigned to another person");
             checkAmount(part.amount());
-            parts.add(new LedgerRepository.Split(part.amount(), part.categoryId(), excluded));
+            parts.add(new LedgerRepository.Split(part.amount(), part.categoryId(), excluded, part.personId()));
         }
         ledger.split(id, parts);
     }
@@ -163,6 +166,53 @@ class BudgetController {
         LocalDate start = month(month);
         return ledger.matchingPayments(id, start, start.plusMonths(1));
     }
+
+    @GetMapping("/people")
+    List<SettlementRepository.Person> people() { return settlements.people(); }
+
+    @PostMapping("/people")
+    @ResponseStatus(HttpStatus.CREATED)
+    SettlementRepository.Person createPerson(@RequestBody CategoryEdit body) {
+        return settlements.savePerson(null, requiredText(body.name(), 80), null);
+    }
+
+    @PatchMapping("/people/{id}")
+    SettlementRepository.Person editPerson(@PathVariable UUID id, @RequestBody CategoryEdit body) {
+        if (body.name() == null && body.archived() == null) throw invalid("Provide a name or archive status.");
+        return settlements.savePerson(id, body.name() == null ? null : requiredText(body.name(), 80), body.archived());
+    }
+
+    @GetMapping("/settlements")
+    List<SettlementRepository.Settlement> settlementHistory(@RequestParam(defaultValue="0") int offset,
+                                                            @RequestParam(defaultValue="30") int limit) {
+        pagination(limit, offset);
+        return settlements.history(offset, limit);
+    }
+
+    @GetMapping("/settlements/review/{personId}")
+    SettlementRepository.Preview reviewSettlement(@PathVariable UUID personId) { return settlements.preview(personId); }
+
+    @PostMapping("/settlements")
+    @ResponseStatus(HttpStatus.CREATED)
+    SettlementRepository.Settlement createSettlement(@RequestBody SettlementDraft body) {
+        if (body.personId() == null) throw invalid("Choose a person to settle with.");
+        return settlements.create(body.personId(), requiredText(body.reviewKey(), 64));
+    }
+
+    @GetMapping("/settlements/{id}")
+    SettlementRepository.Detail settlementDetails(@PathVariable UUID id) { return settlements.detail(id); }
+
+    @GetMapping("/settlements/{id}/payments")
+    List<SettlementRepository.Payment> settlementPayments(@PathVariable UUID id) { return settlements.payments(id); }
+
+    @PutMapping("/settlements/{id}/paid")
+    SettlementRepository.Settlement paySettlement(@PathVariable UUID id, @RequestBody Match body) {
+        return settlements.pay(id, body.bankEntryId());
+    }
+
+    @PutMapping("/settlements/{id}/cancel")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void cancelSettlement(@PathVariable UUID id) { settlements.cancel(id); }
 
     @PutMapping("/transactions/manual/{id}/match")
     @ResponseStatus(HttpStatus.NO_CONTENT)
@@ -247,7 +297,7 @@ class BudgetController {
         currency(body.currency());
         checkAmount(body.amount());
         if (body.amount().signum() < 0) throw invalid("Manual expense amounts must be positive");
-        return new LedgerRepository.Manual(body.date(), name, body.amount(), body.currency(), body.categoryId(), body.note());
+        return new LedgerRepository.Manual(body.date(), name, body.amount(), body.currency(), body.categoryId(), body.note(), body.payToId());
     }
 
     private static String requiredText(String value, int limit) {
@@ -275,7 +325,8 @@ class BudgetController {
     record StartLink(String itemId) {}
     record Classification(LedgerRepository.Treatment treatment, UUID categoryId) {}
     record Parts(List<SplitEdit> parts) {}
-    record SplitEdit(BigDecimal amount, UUID categoryId, Boolean excluded) {}
+    record SplitEdit(BigDecimal amount, UUID categoryId, Boolean excluded, UUID personId) {}
+    record SettlementDraft(UUID personId, String reviewKey) {}
     record Visibility(Boolean hidden) {}
     record Match(UUID bankEntryId) {}
     record CategoryEdit(String name, Boolean archived) {}

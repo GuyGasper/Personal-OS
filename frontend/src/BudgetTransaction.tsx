@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
-import BudgetDialog, { CategorySelect, useBudgetAction } from './BudgetDialog';
+import BudgetDialog, { CategorySelect, PersonSelect, useBudgetAction } from './BudgetDialog';
 import BudgetSplit, { amountPattern, amountUnits } from './BudgetSplit';
 import {
   BudgetHttpError, budgetMoney, classifyPayment, createManualExpense, deleteManualExpense, editManualExpense,
-  getBudgetCategories, getLedgerDetail, getMatchingPayments, matchPayment, savePaymentSplit, setPaymentHidden, unlinkPayment,
-  type BudgetCategory, type Expense, type LedgerDetail, type LedgerEntry, type MerchantRule, type Treatment,
+  getBudgetCategories, getBudgetPeople, getLedgerDetail, getMatchingPayments, matchPayment, savePaymentSplit, setPaymentHidden, unlinkPayment,
+  type BudgetCategory, type BudgetPerson, type Expense, type LedgerDetail, type LedgerEntry, type MerchantRule, type Treatment,
 } from './budget';
 
 function defaultDate(month: string) {
@@ -13,13 +13,16 @@ function defaultDate(month: string) {
   return `${month}-${todayMonth === month ? String(today.getDate()).padStart(2, '0') : '01'}`;
 }
 
-function ExpenseForm({ month, entry, categories, busy, onSave }: {
+function ExpenseForm({ month, detail, categories, people, busy, onSave }: {
   month: string;
-  entry?: LedgerEntry;
+  detail: LedgerDetail | null;
   categories: BudgetCategory[];
+  people: BudgetPerson[];
   busy: boolean;
   onSave: (expense: Expense) => void;
 }) {
+  const entry = detail?.entry;
+  const settled = Boolean(detail?.settledPeople?.length);
   const [expense, setExpense] = useState<Expense>(() => ({
     date: entry?.date ?? defaultDate(month),
     name: entry?.name ?? '',
@@ -27,8 +30,9 @@ function ExpenseForm({ month, entry, categories, busy, onSave }: {
     currency: entry?.currency ?? 'USD',
     categoryId: entry?.categoryId ?? null,
     note: entry?.note ?? '',
+    payToId: detail?.payToId ?? null,
   }));
-  const lockAmount = Boolean(entry?.split || entry?.matchedBankId);
+  const lockAmount = Boolean(settled || entry?.split || entry?.matchedBankId);
   const [invalidAmount, setInvalidAmount] = useState(false);
 
   return <form onSubmit={event => {
@@ -52,10 +56,13 @@ function ExpenseForm({ month, entry, categories, busy, onSave }: {
             setExpense({ ...expense, amount: event.currentTarget.value });
           }} /></label>
       </div>
-      {lockAmount && <p className="budget-muted">Remove the split or unlink the payment to change the amount.</p>}
+      {lockAmount && <p className="budget-muted">{settled ? 'The amount and payee belong to a saved settlement.'
+        : 'Remove the split or unlink the payment to change the amount.'}</p>}
       {invalidAmount && <p role="alert" className="budget-error">Enter an amount greater than zero.</p>}
       {!entry?.split && <CategorySelect label="Category" categories={categories} value={expense.categoryId ?? ''}
         keepArchived={entry?.categoryId} onChange={categoryId => setExpense({ ...expense, categoryId: categoryId || null })} />}
+      {expense.currency === 'USD' && <PersonSelect label="Pay to (optional)" people={people} value={expense.payToId ?? ''}
+        disabled={settled} onChange={payToId => setExpense({ ...expense, payToId: payToId || null })} />}
       <label>Note (optional)<textarea value={expense.note} maxLength={2000} rows={2}
         onChange={event => setExpense({ ...expense, note: event.currentTarget.value })} /></label>
       <div className="budget-actions"><button className="primary-button" disabled={!expense.name.trim()}>
@@ -175,7 +182,7 @@ export default function BudgetTransaction({ id, month, onClose, onSaved, onEnded
   onRule: (rule: MerchantRule) => void;
   onEdit: (id: string) => void;
 }) {
-  const [data, setData] = useState<{ categories: BudgetCategory[]; detail: LedgerDetail | null }>();
+  const [data, setData] = useState<{ categories: BudgetCategory[]; people: BudgetPerson[]; detail: LedgerDetail | null }>();
   const [loadFailed, setLoadFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -184,9 +191,10 @@ export default function BudgetTransaction({ id, month, onClose, onSaved, onEnded
 
   useEffect(() => {
     const controller = new AbortController();
-    void Promise.all([getBudgetCategories(controller.signal), id ? getLedgerDetail(id, controller.signal) : null])
-      .then(([categories, detail]) => {
-        if (!controller.signal.aborted) setData({ categories, detail });
+    void Promise.all([getBudgetCategories(controller.signal), getBudgetPeople(controller.signal),
+      id ? getLedgerDetail(id, controller.signal) : null])
+      .then(([categories, people, detail]) => {
+        if (!controller.signal.aborted) setData({ categories, people, detail });
       }).catch(failure => {
         if (controller.signal.aborted) return;
         if (failure instanceof BudgetHttpError && failure.status === 401) onEnded();
@@ -220,16 +228,16 @@ export default function BudgetTransaction({ id, month, onClose, onSaved, onEnded
           <div><dt>Counts toward personal spending</dt><dd>{budgetMoney(entry.personalAmount, entry.currency, entry.unofficialCurrency)}</dd></div>
           <div><dt>Excluded from personal spending</dt><dd>{budgetMoney(entry.amount - entry.personalAmount, entry.currency, entry.unofficialCurrency)}</dd></div>
         </dl>}
-      {(!entry || manual) && <ExpenseForm month={month} entry={entry} categories={data.categories} busy={busy} onSave={expense =>
+      {(!entry || manual) && <ExpenseForm month={month} detail={data.detail} categories={data.categories} people={data.people} busy={busy} onSave={expense =>
         mutate(() => entry ? editManualExpense(entry.id, expense) : createManualExpense(expense),
           entry ? 'Expense updated.' : 'Expense added.', expense.date)} />}
       {entry && !manual && !entry.split && !entry.matchedManualId && <ClassificationForm entry={entry} categories={data.categories}
         busy={busy} onSave={(treatment, categoryId) => mutate(() => classifyPayment(entry.id, treatment, categoryId), 'Classification saved.')}
         onRule={onRule} />}
       {entry && data.detail && !entry.matchedManualId && entry.treatment === 'PERSONAL' &&
-        <BudgetSplit detail={data.detail} categories={data.categories} busy={busy} onSave={parts =>
+        <BudgetSplit detail={data.detail} categories={data.categories} people={data.people} busy={busy} onSave={parts =>
           mutate(() => savePaymentSplit(entry.id, parts), parts.length ? 'Split saved.' : 'Split removed.')} />}
-      {entry && ((manual && (!entry.hidden || entry.matchedBankId)) || entry.matchedManualId) &&
+      {entry && ((manual && (!entry.hidden || entry.matchedBankId) && !data.detail?.payToId) || entry.matchedManualId) &&
         <section className="budget-edit-section" aria-labelledby="budget-match-heading">
           <h3 id="budget-match-heading">Bank payment match</h3>
           {entry.matchNeedsReview && <p className="budget-error">The matched bank payment changed. Review the match.</p>}
@@ -243,7 +251,7 @@ export default function BudgetTransaction({ id, month, onClose, onSaved, onEnded
           : <button type="button" className="budget-secondary" disabled={busy}
             onClick={() => setLookForMatch(true)}>Find a matching bank payment</button>}
         </section>}
-      {entry && <section className="budget-edit-section" aria-labelledby="budget-remove-heading">
+      {entry && (!manual || entry.hidden || !data.detail?.settledPeople?.length) && <section className="budget-edit-section" aria-labelledby="budget-remove-heading">
         <h3 id="budget-remove-heading">{entry.hidden ? 'Restore transaction' : 'Remove from budget'}</h3>
         {(!manual || entry.hidden) && <div className="budget-actions">
           <button type="button" className="budget-secondary" disabled={busy} onClick={() =>
@@ -251,7 +259,10 @@ export default function BudgetTransaction({ id, month, onClose, onSaved, onEnded
           >{entry.hidden ? 'Restore payment' : 'Hide payment'}</button>
           {!entry.hidden && <p className="budget-muted">Hidden bank payments stay in your records. Use the Hidden filter to restore them.</p>}
         </div>}
-        {manual && (confirmDelete ? <div className="budget-fields">
+        {data.detail?.splits.some(part => part.personId) && <p className="budget-muted">
+          Shares assigned to a person still count in Settlements when the bank payment is hidden.
+        </p>}
+        {manual && !data.detail?.settledPeople?.length && (confirmDelete ? <div className="budget-fields">
           <p className="budget-muted">Permanently delete this manual expense?{entry.matchedBankId ? ' Its bank payment will be unlinked.' : ''}</p>
           <div className="budget-actions">
             <button type="button" className="budget-secondary" disabled={busy} onClick={() => setConfirmDelete(false)}>Cancel deletion</button>

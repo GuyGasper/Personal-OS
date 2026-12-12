@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { BudgetHttpError, type BudgetCategory } from './budget';
+import { BudgetHttpError, type BudgetCategory, type BudgetPerson } from './budget';
 
 export function useBudgetAction(onEnded: () => void) {
   const [busy, setBusy] = useState(false);
@@ -69,6 +69,22 @@ export function CategorySelect({ label, categories, value, onChange, required = 
         <option key={category.id} value={category.id} disabled={category.archived && category.id !== keepArchived}>
           {category.name}{category.archived ? ' (archived)' : ''}
         </option>)}
+    </select>
+  </label>;
+}
+
+export function PersonSelect({ label, people, value, onChange, disabled }: {
+  label: string;
+  people: BudgetPerson[];
+  value: string;
+  onChange: (id: string) => void;
+  disabled?: boolean;
+}) {
+  return <label>{label}
+    <select value={value} disabled={disabled} onChange={event => onChange(event.currentTarget.value)}>
+      <option value="">None</option>
+      {people.filter(person => !person.archived || person.id === value).map(person =>
+        <option key={person.id} value={person.id}>{person.name}{person.archived ? ' (archived)' : ''}</option>)}
     </select>
   </label>;
 }

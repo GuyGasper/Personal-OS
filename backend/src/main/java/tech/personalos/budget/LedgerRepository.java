@@ -185,23 +185,36 @@ class LedgerRepository {
     }
 
     Detail detail(UUID id) {
-        return new Detail(entry(id), splits(id));
+        Entry entry = entry(id);
+        return new Detail(entry, splits(id), entry.manual() ? payTo(id) : null,
+                captured(id).stream().map(Captured::personId).toList());
+    }
+
+    private UUID payTo(UUID id) {
+        return jdbc.queryForObject("SELECT pay_to_id FROM budget_ledger_entries WHERE id=?", UUID.class, id);
+    }
+
+    private List<Captured> captured(UUID id) {
+        return jdbc.query("SELECT person_id,amount FROM budget_settlement_lines WHERE entry_id=? AND NOT released",
+                (r, row) -> new Captured(r.getObject("person_id", UUID.class), r.getBigDecimal("amount")), id);
     }
 
     private List<Split> splits(UUID id) {
         return jdbc.query("SELECT * FROM budget_splits WHERE entry_id=? ORDER BY position",
-                (r, row) -> new Split(r.getBigDecimal("amount"), r.getObject("category_id", UUID.class), r.getBoolean("excluded")), id);
+                (r, row) -> new Split(r.getBigDecimal("amount"), r.getObject("category_id", UUID.class),
+                        r.getBoolean("excluded"), r.getObject("person_id", UUID.class)), id);
     }
 
     UUID createManual(Manual expense) {
         return transaction.execute(status -> {
             lockWrites(jdbc);
             requireCategory(expense.categoryId(), true);
+            requirePayTo(expense, null);
             return jdbc.queryForObject("""
                     INSERT INTO budget_ledger_entries (environment,manual_date,manual_name,manual_amount,manual_currency,note,
-                        category_id,category_explicit,treatment) VALUES (?,?,?,?,?,?,?,true,'PERSONAL') RETURNING id
+                        category_id,pay_to_id,category_explicit,treatment) VALUES (?,?,?,?,?,?,?,?,true,'PERSONAL') RETURNING id
                     """, UUID.class, environment, expense.date(), expense.name(), expense.amount(), expense.currency(),
-                    expense.note(), expense.categoryId());
+                    expense.note(), expense.categoryId(), expense.payToId());
         });
     }
 
@@ -212,19 +225,32 @@ class LedgerRepository {
             if (!entry.manual()) throw invalid("Only manual expenses can be edited here");
             if (!Objects.equals(entry.categoryId(), expense.categoryId())) requireCategory(expense.categoryId(), true);
             boolean moneyChanged = entry.amount().compareTo(expense.amount()) != 0 || !entry.currency().equals(expense.currency());
+            UUID previousPayTo = payTo(id);
+            if (!captured(id).isEmpty() && (moneyChanged || !Objects.equals(expense.payToId(), previousPayTo)))
+                throw conflict("The amount and payee belong to a saved settlement.");
+            if (expense.payToId() != null && entry.matchedBankId() != null)
+                throw conflict("Unlink the individual bank payment before assigning a settlement payee.");
+            requirePayTo(expense, previousPayTo);
             if (moneyChanged && (entry.split() || entry.matchedBankId() != null))
                 throw conflict("Remove the split or unlink the bank transaction before changing the amount or currency");
             jdbc.update("""
-                    UPDATE budget_ledger_entries SET manual_date=?,manual_name=?,manual_amount=?,manual_currency=?,note=?,category_id=?
+                    UPDATE budget_ledger_entries SET manual_date=?,manual_name=?,manual_amount=?,manual_currency=?,note=?,category_id=?,pay_to_id=?
                     WHERE id=?
-                    """, expense.date(), expense.name(), expense.amount(), expense.currency(), expense.note(), expense.categoryId(), id);
+                    """, expense.date(), expense.name(), expense.amount(), expense.currency(), expense.note(), expense.categoryId(), expense.payToId(), id);
         });
+    }
+
+    private void requirePayTo(Manual expense, UUID previous) {
+        if (expense.payToId() == null) return;
+        SettlementRepository.requirePerson(jdbc, environment, expense.payToId(), !expense.payToId().equals(previous));
+        SettlementRepository.checkShare(expense.amount(), expense.currency());
     }
 
     void deleteManual(UUID id) {
         transaction.executeWithoutResult(status -> {
             lockWrites(jdbc);
             if (!entry(id).manual()) throw invalid("Only manual expenses can be deleted");
+            if (!captured(id).isEmpty()) throw conflict("This expense belongs to a saved settlement.");
             jdbc.update("DELETE FROM budget_ledger_entries WHERE id=?", id);
         });
     }
@@ -241,6 +267,9 @@ class LedgerRepository {
         transaction.executeWithoutResult(status -> {
             lockWrites(jdbc);
             Entry current = entry(id);
+            if (treatment != Treatment.SETTLEMENT && Boolean.TRUE.equals(jdbc.queryForObject(
+                    "SELECT EXISTS (SELECT 1 FROM budget_settlements WHERE bank_entry_id=?)", Boolean.class, id)))
+                throw conflict("This bank payment is linked to a paid settlement.");
             if (current.matchedManualId() != null) throw conflict("Unlink the matched expense before classifying this transaction");
             if (current.split() && treatment != Treatment.PERSONAL) throw conflict("Remove the split before changing its treatment");
             if (current.manual() && treatment != Treatment.PERSONAL) throw invalid("Manual entries are personal expenses");
@@ -254,6 +283,11 @@ class LedgerRepository {
         transaction.executeWithoutResult(status -> {
             lockWrites(jdbc);
             Entry entry = entry(id);
+            for (Captured saved : entry.manual() ? List.<Captured>of() : captured(id)) {
+                var amount = parts.stream().filter(part -> saved.personId().equals(part.personId())).map(Split::amount)
+                        .reduce(BigDecimal.ZERO, BigDecimal::add);
+                if (amount.compareTo(saved.amount()) != 0) throw conflict("A share belongs to a saved settlement. Keep that person's total unchanged.");
+            }
             if (!parts.isEmpty()) {
                 if (entry.removed() || entry.pending() || entry.matchedManualId() != null)
                     throw conflict("This transaction is unavailable for splitting");
@@ -264,6 +298,12 @@ class LedgerRepository {
                     if (part.amount().signum() != entry.amount().signum()) throw invalid("Split amounts must have the same sign as the transaction");
                     if (existing.stream().noneMatch(saved -> Objects.equals(saved.categoryId(), part.categoryId())))
                         requireCategory(part.categoryId(), true);
+                    if (part.personId() != null) {
+                        if (entry.manual() || !part.excluded()) throw invalid("Assign people to excluded shares of bank payments.");
+                        SettlementRepository.checkShare(part.amount(), entry.currency());
+                        SettlementRepository.requirePerson(jdbc, environment, part.personId(),
+                                existing.stream().noneMatch(saved -> part.personId().equals(saved.personId())));
+                    }
                     total = total.add(part.amount());
                 }
                 if (total.compareTo(entry.amount()) != 0) throw invalid("Split amounts must add up to the transaction amount");
@@ -271,7 +311,9 @@ class LedgerRepository {
             jdbc.update("DELETE FROM budget_splits WHERE entry_id=?", id);
             for (int position = 0; position < parts.size(); position++) {
                 Split part = parts.get(position);
-                jdbc.update("INSERT INTO budget_splits VALUES (?,?,?,?,?)", id, position, part.amount(), part.categoryId(), part.excluded());
+                jdbc.update("""
+                        INSERT INTO budget_splits (entry_id,position,amount,category_id,excluded,person_id) VALUES (?,?,?,?,?,?)
+                        """, id, position, part.amount(), part.categoryId(), part.excluded(), part.personId());
             }
             jdbc.update("UPDATE budget_ledger_entries SET split_amount=?,split_currency=? WHERE id=?",
                     parts.isEmpty() ? null : entry.amount(), parts.isEmpty() ? null : entry.currency(), id);
@@ -295,6 +337,7 @@ class LedgerRepository {
             Entry manual = entry(manualId);
             if (!manual.manual()) throw invalid("Match from a manual expense");
             if (bankId != null) {
+                if (payTo(manualId) != null) throw conflict("Link a bank transfer from Settlements for this expense.");
                 Entry bank = entry(bankId);
                 if (bank.manual() || bank.pending() || bank.removed() || bank.hidden() || bank.split()
                         || "SETTLEMENT".equals(bank.treatment()) || bank.amount().compareTo(manual.amount()) != 0
@@ -353,12 +396,13 @@ class LedgerRepository {
     private record ReviewRow(long count, Entry entry) {}
     record Category(UUID id, String name, boolean archived) {}
     record Rule(String merchant, UUID categoryId) {}
-    record Manual(LocalDate date, String name, BigDecimal amount, String currency, UUID categoryId, String note) {}
-    record Split(BigDecimal amount, UUID categoryId, boolean excluded) {
+    private record Captured(UUID personId, BigDecimal amount) {}
+    record Manual(LocalDate date, String name, BigDecimal amount, String currency, UUID categoryId, String note, UUID payToId) {}
+    record Split(BigDecimal amount, UUID categoryId, boolean excluded, UUID personId) {
         @JsonProperty("amountDecimal") String amountDecimal() { return amount.stripTrailingZeros().toPlainString(); }
     }
     record CategorySpending(UUID categoryId, String name, BigDecimal spent) {}
-    record Detail(Entry entry, List<Split> splits) {}
+    record Detail(Entry entry, List<Split> splits, UUID payToId, List<UUID> settledPeople) {}
     record Entry(UUID id, String plaidId, String accountId, LocalDate date, String name, String merchantName, BigDecimal amount,
                  String currency, String unofficialCurrency, String note, UUID categoryId, String categoryName, boolean categoryExplicit,
                  boolean hidden, boolean pending, boolean removed, String treatment, Treatment classification, boolean split, boolean splitNeedsReview,

@@ -54,10 +54,13 @@ class BudgetDatabaseTest {
 
     @BeforeEach
     void initialize() {
+        jdbc.update("DELETE FROM budget_settlement_lines");
+        jdbc.update("DELETE FROM budget_settlements");
         jdbc.update("DELETE FROM budget_plaid_link_flows");
         jdbc.update("DELETE FROM budget_sessions");
         jdbc.update("DELETE FROM plaid_items");
         jdbc.update("DELETE FROM budget_ledger_entries");
+        jdbc.update("DELETE FROM budget_people");
         jdbc.update("DELETE FROM budget_rules");
         jdbc.update("DELETE FROM budget_categories");
         repository.saveItem("item","sandbox",cipher.encrypt("item","access-private"));
@@ -65,6 +68,77 @@ class BudgetDatabaseTest {
                 {"accounts":[{"account_id":"account","name":"Checking","type":"depository",
                 "mask":"1234","balances":{"current":100.10,"available":null,"iso_currency_code":"USD"}}]}
                 """));
+    }
+
+    @Test
+    void settlesOnePersonOnceAndLinksTheExactOutgoingBankPayment() throws Exception {
+        String sarah = call(201, "POST", "/people", "{\"name\":\"Sarah\"}").path("id").asText();
+        String other = call(201, "POST", "/people", "{\"name\":\"Alex\"}").path("id").asText();
+        importPage(String.join(",",
+                transaction("pet-food", "60", false, "GENERAL_MERCHANDISE", "USD", "2026-12-01"),
+                transaction("venmo", "20", false, "GENERAL_MERCHANDISE", "USD", "2026-12-04"),
+                transaction("incoming", "-20", false, "TRANSFER_IN", "USD", "2026-12-04")), "", "", "first");
+        String food = bankEntryId("pet-food");
+        String payment = bankEntryId("venmo");
+        call(204, "PUT", "/transactions/" + food + "/split", """
+                {"parts":[{"amount":30,"excluded":true,"personId":"%s"},{"amount":30}]}
+                """.formatted(sarah));
+        String manual = call(201, "POST", "/transactions/manual", """
+                {"name":"Household supplies","date":"2026-11-28","amount":50,"currency":"USD","payToId":"%s"}
+                """.formatted(sarah)).path("entry").path("id").asText();
+        assertEquals(sarah, call(200, "GET", "/transactions/" + manual, null).path("payToId").asText());
+        assertEquals(0, call(200, "GET", "/settlements/review/" + other, null).path("lines").size());
+        String reviewPath = "/settlements/review/" + sarah;
+        call(204, "PUT", "/transactions/" + food + "/visibility", "{\"hidden\":true}");
+        var review = call(200, "GET", reviewPath, null);
+        assertEquals(2, review.path("lines").size());
+        assertEquals(30, review.path("sharedAmount").asInt());
+        assertEquals(50, review.path("manualAmount").asInt());
+        assertEquals(-20, review.path("netAmount").asInt());
+        call(204, "PUT", "/transactions/" + food + "/visibility", "{\"hidden\":false}");
+        String saveBody = """
+                {"personId":"%s","reviewKey":"%s"}
+                """.formatted(sarah, review.path("reviewKey").asText());
+        String id = call(201, "POST", "/settlements", saveBody).path("id").asText();
+        assertEquals(0, call(200, "GET", reviewPath, null).path("lines").size());
+        call(409, "POST", "/settlements", saveBody);
+        call(409, "DELETE", "/transactions/manual/" + manual, null);
+        call(409, "PUT", "/transactions/" + food + "/split", "{\"parts\":[]}");
+        var candidates = call(200, "GET", "/settlements/" + id + "/payments", null);
+        assertEquals(1, candidates.size());
+        assertEquals(payment, candidates.get(0).path("id").asText());
+        String paidPath = "/settlements/" + id + "/paid";
+        call(409, "PUT", paidPath, "{\"bankEntryId\":\"" + bankEntryId("incoming") + "\"}");
+        assertEquals("PAID", call(200, "PUT", paidPath, "{\"bankEntryId\":null}").path("status").asText());
+        call(200, "PUT", paidPath, "{\"bankEntryId\":\"" + payment + "\"}");
+        assertEquals("SETTLEMENT", call(200, "GET", "/transactions/" + payment, null).path("entry").path("treatment").asText());
+        assertEquals(30, spent());
+        assertEquals(50, call(200, "GET", "/summary?month=2026-11", null).path("spent").asInt());
+        assertEquals(2, call(200, "GET", "/settlements/" + id, null).path("lines").size());
+        assertEquals("PAID", call(200, "GET", "/settlements", null).get(0).path("status").asText());
+        call(409, "PUT", "/settlements/" + id + "/cancel", null);
+    }
+
+    @Test
+    void rejectsAStaleReviewAndReleasesItemsOnlyWhenAnUnpaidSettlementIsCanceled() throws Exception {
+        String sarah = call(201, "POST", "/people", "{\"name\":\"Sarah\"}").path("id").asText();
+        String manual = """
+                {"name":"Supplies","date":"2026-12-01","currency":"USD","amount":%s,"payToId":"%s"}
+                """;
+        String expense = call(201, "POST", "/transactions/manual", manual.formatted("10", sarah)).path("entry").path("id").asText();
+        String reviewPath = "/settlements/review/" + sarah;
+        String payload = "{\"personId\":\"" + sarah + "\",\"reviewKey\":\"%s\"}";
+        String key = call(200, "GET", reviewPath, null).path("reviewKey").asText();
+        call(204, "PUT", "/transactions/manual/" + expense, manual.formatted("12", sarah));
+        call(409, "POST", "/settlements", payload.formatted(key));
+        call(200, "PATCH", "/people/" + sarah, "{\"archived\":true}");
+        call(400, "POST", "/transactions/manual", manual.formatted("10", sarah));
+        var review = call(200, "GET", reviewPath, null);
+        assertEquals(-12, review.path("netAmount").asInt());
+        String id = call(201, "POST", "/settlements", payload.formatted(review.path("reviewKey").asText())).path("id").asText();
+        call(204, "PUT", "/settlements/" + id + "/cancel", null);
+        assertEquals(-12, call(200, "GET", reviewPath, null).path("netAmount").asInt());
+        assertEquals("CANCELED", call(200, "GET", "/settlements/" + id, null).path("settlement").path("status").asText());
     }
     String transaction(String id,String amount,boolean pending,String category,String currency,String date) {
         return """

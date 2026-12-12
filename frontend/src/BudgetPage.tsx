@@ -8,6 +8,7 @@ import BudgetCategories from './BudgetCategories';
 import BudgetConnections from './BudgetConnections';
 import { categoryFilterValue, ReviewQueue, SpendingOverview } from './BudgetOverview';
 import BudgetTransaction from './BudgetTransaction';
+import BudgetSettlements from './BudgetSettlements';
 
 const PAGE_SIZE = 8;
 const dateFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
@@ -107,7 +108,7 @@ function LedgerRows({ transactions, accounts, onEdit }: {
 }
 
 type DataState<T> = { state: 'error'; key: string } | { state: 'ready'; key: string; data: T };
-type Editor = { panel: 'expense'; id?: string } | { panel: 'categories'; rule?: MerchantRule };
+type Editor = { panel: 'expense'; id?: string } | { panel: 'categories'; rule?: MerchantRule } | { panel: 'settlements' };
 type LedgerWindow = { month: string; offset: number; filter: LedgerFilter; category: string; query: string };
 const openMonth = (month: string): LedgerWindow => ({ month, offset: 0, filter: 'ALL', category: '', query: '' });
 
@@ -219,6 +220,7 @@ function BudgetLedger({ session, redirect, onReturned, onEnded }: {
               if (/^[0-9]{4}-(0[1-9]|1[0-2])$/.test(value) && value >= '1900-01' && value <= '9998-12') changeMonth(value);
             }} />
           <button type="button" className="budget-secondary" onClick={() => setEditor({ panel: 'categories' })}>Manage categories</button>
+          <button type="button" className="budget-secondary" onClick={() => setEditor({ panel: 'settlements' })}>Settlements</button>
           <button type="button" className="primary-button" onClick={() => setEditor({ panel: 'expense' })}>Add expense</button>
         </div>
       </div>
@@ -275,6 +277,8 @@ function BudgetLedger({ session, redirect, onReturned, onEnded }: {
     <BudgetConnections environment={session.environment} redirect={redirect} onReturned={onReturned}
       onSynced={refreshLedger} onEnded={onEnded} />
     {editor?.panel === 'categories' && <BudgetCategories draftRule={editor.rule} onEnded={onEnded}
+      onChanged={refreshLedger} onClose={() => setEditor(undefined)} />}
+    {editor?.panel === 'settlements' && <BudgetSettlements onEnded={onEnded}
       onChanged={refreshLedger} onClose={() => setEditor(undefined)} />}
     {editor?.panel === 'expense' && <BudgetTransaction key={editor.id ?? 'new'} id={editor.id} month={month} onEnded={onEnded}
       onRule={rule => setEditor({ panel: 'categories', rule })} onEdit={openTransaction} onClose={() => setEditor(undefined)}

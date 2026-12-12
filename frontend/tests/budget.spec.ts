@@ -21,6 +21,7 @@ test('opens the private ledger from the workspace and keeps bank amounts separat
   await page.route('**/api/budget/accounts', route => route.fulfill({ json: [{ id: 'checking', name: 'Checking', mask: '1234' }] }));
   await page.route('**/api/budget/plaid/items', route => route.fulfill({ json: [] }));
   await page.route('**/api/budget/categories', route => route.fulfill({ json: [{ id: 'pets', name: 'Pets', archived: false }] }));
+  await page.route('**/api/budget/people', route => route.fulfill({ json: [] }));
   await page.route('**/api/budget/transactions/food', route => route.fulfill({ json: { entry: food(), splits: [
     { amountDecimal: '30', excluded: false, categoryId: 'pets' }, { amountDecimal: '30', excluded: true, categoryId: null },
   ] } }));
@@ -275,4 +276,45 @@ test('manages categories and rules, and adds, splits, edits, and removes a manua
   await expect(ledgerTotal).toContainText('$0.00');
   await expect(review).toContainText('You’re caught up');
   await expect(edit).toHaveCount(0);
+});
+
+test('captures a partner expense in a settlement and marks it paid from history', async ({ page, baseURL, isMobile }) => {
+  const token = process.env.PLAYWRIGHT_BUDGET_TEST_TOKEN;
+  test.skip(!token || !baseURL || new URL(baseURL).hostname !== '127.0.0.1', 'Requires an isolated budgeting test stack');
+  const month = isMobile ? '2026-05' : '2026-04';
+  const person = isMobile ? 'Sarah mobile' : 'Sarah desktop';
+  await page.clock.install({ time: new Date(month + '-12T18:00:00Z') });
+  await page.goto('/budgeting');
+  await page.getByLabel('Budgeting access token').fill(token!);
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  const settlements = page.getByRole('button', { name: 'Settlements', exact: true });
+  await settlements.click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'People', exact: true }).click();
+  await dialog.getByLabel('Person name').fill(person);
+  await dialog.getByRole('button', { name: 'Add person', exact: true }).click();
+  await expect(dialog.getByRole('button', { name: 'Rename ' + person })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Close' }).click();
+
+  await page.getByRole('button', { name: 'Add expense', exact: true }).click();
+  await dialog.getByLabel('Description').fill('My share of supplies');
+  await dialog.getByLabel('Amount (USD)', { exact: true }).fill('50.25');
+  await dialog.getByRole('combobox', { name: 'Pay to (optional)' }).selectOption({ label: person });
+  await dialog.getByRole('button', { name: 'Add expense', exact: true }).click();
+  const total = page.getByRole('region', { name: 'Personal spending' }).locator('.budget-total');
+  await expect(total).toContainText('$50.25');
+
+  await settlements.click();
+  await dialog.getByRole('combobox', { name: 'Settle with' }).selectOption({ label: person });
+  await expect(dialog.getByText('You pay ' + person + ' $50.25', { exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Save settlement' }).click();
+  await expect(dialog.getByText('Awaiting payment', { exact: false })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Mark as paid' }).click();
+  await expect(dialog.getByText(/^Paid · Created/)).toBeVisible();
+  await dialog.getByRole('button', { name: 'Review', exact: true }).click();
+  await expect(dialog.getByText('No open items for ' + person + '.', { exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: 'History', exact: true }).click();
+  await expect(dialog.getByRole('listitem').filter({ hasText: person })).toContainText('Paid');
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await expect(total).toContainText('$50.25');
 });

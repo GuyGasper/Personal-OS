@@ -18,6 +18,11 @@ test('opens the private ledger from the workspace and keeps bank amounts separat
   let hidden = false;
   const food = () => ({ ...entry, id: 'food', name: 'Pet food', amount: 60, amountDecimal: '60',
     classification: 'DEFAULT', treatment: 'PERSONAL', split: true, hidden, personalAmount: hidden ? 0 : 30 });
+  const movement = [
+    { ...entry, id: 'payment', name: 'Partner payment', amount: 20, treatment: 'SETTLEMENT' },
+    { ...entry, id: 'payroll', name: 'Payroll', amount: -600, treatment: 'INCOME' },
+    { ...entry, id: 'investing', name: 'Brokerage transfer', amount: 100, treatment: 'TRANSFER' },
+  ];
   await page.route('**/api/budget/accounts', route => route.fulfill({ json: [{ id: 'checking', name: 'Checking', mask: '1234' }] }));
   await page.route('**/api/budget/plaid/items', route => route.fulfill({ json: [] }));
   await page.route('**/api/budget/categories', route => route.fulfill({ json: [{ id: 'pets', name: 'Pets', archived: false }] }));
@@ -42,11 +47,13 @@ test('opens the private ledger from the workspace and keeps bank amounts separat
   await page.route('**/api/budget/transactions?*', route => {
     const query = new URL(route.request().url()).searchParams;
     const filter = query.get('filter');
-    return route.fulfill({ json: { transactions: query.get('month') !== '2026-12' ? [] : filter === 'HIDDEN' ? (hidden ? [food()] : []) : [
-      ...(!hidden ? [food()] : []),
-      { ...entry, id: 'partner', plaidId: null, accountId: null, name: 'Supplies', amount: 50, treatment: 'PERSONAL', categoryName: 'Household' },
-      { ...entry, id: 'payment', name: 'Partner payment', amount: 20, treatment: 'SETTLEMENT' },
-    ] } });
+    const entries = query.get('month') !== '2026-12' ? [] : filter === 'HIDDEN' ? (hidden ? [food()] : [])
+      : filter === 'MONEY_MOVEMENT' ? movement : [
+        ...(!hidden ? [food()] : []),
+        { ...entry, id: 'partner', plaidId: null, accountId: null, name: 'Supplies', amount: 50, treatment: 'PERSONAL', categoryName: 'Household' },
+        ...movement,
+      ];
+    return route.fulfill({ json: { transactions: entries } });
   });
   await page.goto('/');
   await page.getByRole('link', { name: /Budgeting/ }).click();
@@ -79,6 +86,15 @@ test('opens the private ledger from the workspace and keeps bank amounts separat
   await expect(ledgerTotal).toContainText('$80.00');
   await transactionFilters.getByRole('button', { name: 'All', exact: true }).click();
   await expect(editFood).toBeVisible();
+  const moneyMovement = transactionFilters.getByRole('button', { name: 'Transfers & income' });
+  await moneyMovement.click();
+  await expect(moneyMovement).toHaveAttribute('aria-pressed', 'true');
+  await expect(transactions.getByRole('listitem')).toHaveCount(3);
+  await expect(transactions.getByRole('listitem').filter({ hasText: 'Payroll' })).toContainText(/\$600\.00\s*Money in/);
+  await expect(transactions.getByRole('listitem').filter({ hasText: 'Brokerage transfer' })).toContainText('Money out');
+  await expect(transactions.getByRole('listitem').filter({ hasText: 'Partner payment' })).toContainText('Money out');
+  await expect(ledgerTotal).toContainText('$80.00');
+  await expect(editFood).toHaveCount(0);
   await page.getByLabel('Month', { exact: true }).fill('2026-11');
   await expect(page.getByText('No transactions for November 2026.')).toBeVisible();
   await expect(page.getByRole('region', { name: 'Personal spending' })).toContainText('$0.00');

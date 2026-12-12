@@ -104,7 +104,8 @@
 .budget-entry-identity, .budget-entry-label { min-width: 0; overflow-wrap: anywhere; }
 .budget-entry-identity small, .budget-entry-label small { display: block; margin-top: 2px; color: #526458; font-size: 11px; }
 .budget-entry-label { color: #526458; font-size: 12px; }
-.budget-entry-amount { justify-self: end; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.budget-entry-amount { justify-self: end; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.budget-entry-amount small { display: block; margin-top: 2px; color: #526458; font-size: 11px; }
 .budget-pagination { display: flex; justify-content: space-between; gap: 10px; margin-top: 10px; }
 .budget-secondary { border: 1px solid #b8c5b1; border-radius: 8px; background: #fffefb; color: #36543a; cursor: pointer; padding: 7px 10px; font-size: 12px; }
 .budget-actions, .budget-check, .budget-dialog-header, .budget-settings-list li {

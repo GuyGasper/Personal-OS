@@ -3,7 +3,7 @@ export type Treatment = 'DEFAULT' | 'PERSONAL' | 'SETTLEMENT' | 'TRANSFER' | 'IN
 export type BudgetCategory = { id: string; name: string; archived: boolean };
 export type BudgetPerson = { id: string; name: string; archived: boolean };
 export type MerchantRule = { merchant: string; categoryId: string };
-export type LedgerFilter = 'ALL' | 'REVIEW' | 'EXCLUDED' | 'HIDDEN';
+export type LedgerFilter = 'ALL' | 'REVIEW' | 'EXCLUDED' | 'MONEY_MOVEMENT' | 'HIDDEN';
 
 export type LedgerEntry = {
   id: string;

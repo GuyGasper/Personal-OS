@@ -145,6 +145,10 @@ class LedgerRepository {
             case ALL -> { if (!filters.includeHidden()) sql.append(" AND NOT l.hidden"); }
             case REVIEW -> sql.append(" AND NOT l.hidden AND ").append(REVIEW);
             case EXCLUDED -> sql.append(" AND NOT l.hidden AND (").append(EXCLUDED_AMOUNT).append(") <> 0");
+            case MONEY_MOVEMENT -> sql.append("""
+                     AND NOT l.hidden AND l.plaid_id IS NOT NULL AND l.amount<>0
+                     AND l.effective_treatment IN ('TRANSFER','INCOME','SETTLEMENT')
+                    """);
             case HIDDEN -> sql.append(" AND l.hidden");
         }
         if (filters.uncategorized()) sql.append(" AND ").append(UNCATEGORIZED);
@@ -389,7 +393,7 @@ class LedgerRepository {
     static ResponseStatusException invalid(String message) { return new ResponseStatusException(HttpStatus.BAD_REQUEST, message); }
 
     enum Treatment { DEFAULT, PERSONAL, SETTLEMENT, TRANSFER, INCOME }
-    enum FilterMode { ALL, REVIEW, EXCLUDED, HIDDEN }
+    enum FilterMode { ALL, REVIEW, EXCLUDED, MONEY_MOVEMENT, HIDDEN }
     record Filters(FilterMode mode, boolean includeHidden, boolean uncategorized, UUID category, boolean categoryUnassigned,
                    String currency, String query) {}
     record Review(long count, List<Entry> transactions) {}

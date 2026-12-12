@@ -350,6 +350,34 @@ class BudgetDatabaseTest {
     }
 
     @Test
+    void moneyMovementIncludesTransfersIncomeAndSettlementsBeforePagination() throws Exception {
+        importPage(String.join(",",
+                transaction("older-income", "-200", false, "INCOME", "USD", "2026-11-30"),
+                transaction("investment", "100", false, "TRANSFER_OUT", "USD", "2026-12-03"),
+                transaction("venmo", "20", false, "GENERAL_MERCHANDISE", "USD", "2026-12-04"),
+                transaction("payroll", "-600", false, "INCOME", "USD", "2026-12-05"),
+                transaction("groceries", "40", false, "FOOD_AND_DRINK", "USD", "2026-12-06"),
+                transaction("hidden-transfer", "100", false, "TRANSFER_OUT", "USD", "2026-12-07"),
+                transaction("pending-income", "-80", true, "INCOME", "USD", "2026-12-08")),
+                "", "", "initial");
+        String settlement = bankEntryId("venmo");
+        call(204, "PUT", "/transactions/" + settlement + "/classification", "{\"treatment\":\"SETTLEMENT\"}");
+        call(204, "PUT", "/transactions/" + bankEntryId("hidden-transfer") + "/visibility", "{\"hidden\":true}");
+        manual("50", category("Household"), "2026-12-09");
+
+        String filter = "/transactions?month=2026-12&filter=MONEY_MOVEMENT";
+        var first = call(200, "GET", filter + "&limit=2", null).path("transactions");
+        assertEquals(2, first.size());
+        assertEquals(bankEntryId("payroll"), first.get(0).path("id").asText());
+        assertEquals(-600, first.get(0).path("amount").asInt());
+        assertEquals(settlement, first.get(1).path("id").asText());
+        var second = call(200, "GET", filter + "&limit=2&offset=2", null).path("transactions");
+        assertEquals(1, second.size());
+        assertEquals(bankEntryId("investment"), second.get(0).path("id").asText());
+        assertEquals(90, spent());
+    }
+
+    @Test
     void overviewReviewCountsTheMonthAndFiltersBeforePagination() throws Exception {
         String groceries = category("Groceries");
         String older = call(201, "POST", "/transactions/manual", """

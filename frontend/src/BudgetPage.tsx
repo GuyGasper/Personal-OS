@@ -72,12 +72,14 @@ function entryLabel(entry: LedgerEntry) {
 
 const filters: { value: LedgerFilter; label: string }[] = [
   { value: 'ALL', label: 'All' }, { value: 'REVIEW', label: 'Needs review' },
-  { value: 'EXCLUDED', label: 'Excluded' }, { value: 'HIDDEN', label: 'Hidden' },
+  { value: 'MONEY_MOVEMENT', label: 'Transfers & income' }, { value: 'EXCLUDED', label: 'Excluded' },
+  { value: 'HIDDEN', label: 'Hidden' },
 ];
 
-function LedgerRows({ transactions, accounts, onEdit }: {
+function LedgerRows({ transactions, accounts, showDirection, onEdit }: {
   transactions: LedgerEntry[];
   accounts?: BudgetMonth['accounts'];
+  showDirection: boolean;
   onEdit: (id: string) => void;
 }) {
   return <ul className="budget-entries" aria-label="Monthly transactions">
@@ -87,6 +89,7 @@ function LedgerRows({ transactions, accounts, onEdit }: {
       const initials = name.trim().split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join('').toUpperCase();
       const share = entry.split && !entry.hidden && !entry.splitNeedsReview && entry.personalAmount !== undefined
         ? budgetMoney(entry.personalAmount, entry.currency, entry.unofficialCurrency) : null;
+      const amount = budgetMoney(showDirection ? Math.abs(entry.amount) : entry.amount, entry.currency, entry.unofficialCurrency);
       return <li className="budget-entry" key={entry.id}>
         <button type="button" className="budget-entry-button" onClick={() => onEdit(entry.id)} aria-label={`Edit ${name}`}
           aria-describedby={`budget-date-${entry.id} budget-category-${entry.id} budget-amount-${entry.id}`}>
@@ -100,7 +103,10 @@ function LedgerRows({ transactions, accounts, onEdit }: {
           <span className="budget-entry-label" id={`budget-category-${entry.id}`}>{entryLabel(entry)}{entry.hidden ? ' · Hidden' : ''}
             {share && <small>My share {share}</small>}
           </span>
-          <strong className="budget-entry-amount" id={`budget-amount-${entry.id}`}>{budgetMoney(entry.amount, entry.currency, entry.unofficialCurrency)}</strong>
+          <span className="budget-entry-amount" id={`budget-amount-${entry.id}`}>
+            <strong>{amount}</strong>
+            {showDirection && <small>{entry.amount < 0 ? 'Money in' : 'Money out'}</small>}
+          </span>
         </button>
       </li>;
     })}
@@ -198,6 +204,7 @@ function BudgetLedger({ session, redirect, onReturned, onEnded }: {
   const categoryLabel = selectedCategory?.name ?? (category === 'uncategorized' ? 'Uncategorized' : 'Selected category');
   const emptyMessage = query || category ? 'No matching transactions.' : filter === 'REVIEW' ? 'No transactions need review this month.'
     : filter === 'HIDDEN' ? 'No hidden transactions this month.' : filter === 'EXCLUDED' ? 'No excluded payments this month.'
+    : filter === 'MONEY_MOVEMENT' ? 'No transfers, income, or settlements this month.'
     : `No transactions for ${monthLabel}.`;
 
   return <>
@@ -255,7 +262,7 @@ function BudgetLedger({ session, redirect, onReturned, onEnded }: {
         </div>}
         <div aria-busy={!listed}>
           {listData ? (listData.transactions.length === 0 ? <p className="budget-muted">{emptyMessage}</p> :
-            <LedgerRows transactions={listData.transactions} accounts={accounts} onEdit={openTransaction} />)
+            <LedgerRows transactions={listData.transactions} accounts={accounts} showDirection={filter === 'MONEY_MOVEMENT'} onEdit={openTransaction} />)
             : listed?.state === 'error' ? <div className="budget-notice">
               <p role="alert" className="budget-error">Could not load your transactions.</p>
               <button type="button" className="budget-secondary" onClick={refreshLedger}>Try again</button>

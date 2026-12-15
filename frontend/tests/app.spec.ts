@@ -323,3 +323,30 @@ test('typed dates apply with Enter and the picker fits a narrow screen', async (
   await expect(page.locator('.running-date-label')).toContainText(/Nov 17.*23, 2026/);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy();
 });
+
+test('shoe rotation preview hides retired shoes and supports undo and restore', async ({ page }) => {
+  await mockMileage(page);
+  await page.goto('/running');
+  const card = page.getByRole('region', { name: 'Shoe rotation' });
+  await expect(card.getByText('Preview', { exact: true })).toBeVisible();
+  const active = card.getByRole('list', { name: 'Active shoes' });
+  await expect(active.getByRole('listitem')).toHaveCount(3);
+  await expect(card.getByRole('meter')).toHaveCount(3);
+  await expect(card.getByRole('meter', { name: 'Long-run pair mileage' })).toHaveAttribute('aria-valuenow', '327.8');
+  await card.getByRole('button', { name: 'Retire Long-run pair', exact: true }).click();
+  await expect(active.getByRole('listitem')).toHaveCount(2);
+  await expect(active.getByRole('heading', { name: 'Long-run pair', exact: true })).toHaveCount(0);
+  await expect(card.getByRole('status')).toHaveText('Long-run pair retired.');
+  await card.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(active.getByRole('listitem')).toHaveCount(3);
+  for (const name of ['Daily trainer', 'Tempo pair', 'Long-run pair']) {
+    await card.getByRole('button', { name: `Retire ${name}`, exact: true }).click();
+  }
+  await expect(card.getByText(/All shoes are retired/)).toBeVisible();
+  await card.getByRole('button', { name: 'Retired (3)' }).click();
+  await expect(card.getByRole('list', { name: 'Retired shoes' }).getByRole('listitem')).toHaveCount(3);
+  await card.getByRole('button', { name: 'Restore Tempo pair', exact: true }).click();
+  await expect(active.getByRole('heading', { name: 'Tempo pair', exact: true })).toBeVisible();
+  await expect(card.getByText('1 active', { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy();
+});

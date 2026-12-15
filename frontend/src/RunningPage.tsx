@@ -1,3 +1,4 @@
+import ShoeRotation from './ShoeRotation';
 import DateRangePicker from './DateRangePicker';
 import RunningMileage from './RunningMileage';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -80,5 +81,6 @@ export default function RunningPage() {
         <button type="button" className="primary-button retry-mileage" onClick={() => void load()}>Try again</button>
       </>}
     </section>}
+    <ShoeRotation />
   </div>;
 }

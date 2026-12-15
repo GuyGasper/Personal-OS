@@ -1,0 +1,51 @@
+.shoe-rotation { margin-top: 20px; border: 1px solid var(--running-border); border-radius: 12px; background: var(--running-panel); padding: 18px 22px 0; }
+.shoe-card-heading { display: flex; justify-content: space-between; align-items: start; gap: 12px; padding-bottom: 12px; }
+.shoe-card-title { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
+.shoe-card-title h2 { font: 700 18px/1.3 Manrope, sans-serif; letter-spacing: -.03em; }
+.shoe-preview-badge { border: 1px solid #e4dfd1; background: #f7f3e9; color: #79694c; padding: 3px 7px; border-radius: 5px; font-size: 9px; line-height: 1.2; }
+.shoe-card-heading p { color: var(--running-muted); font-size: 11px; line-height: 1.6; margin-top: 5px; }
+.shoe-card-heading p > span { margin: 0 4px; }
+.shoe-active-count { white-space: nowrap; border: 1px solid #dfe6d7; border-radius: 20px; padding: 5px 9px; color: #5b7054; font-size: 10px; background: #f5f7ef; }
+.shoe-list { list-style: none; margin: 0; padding: 0; }
+.shoe-row { display: grid; grid-template-columns: 36px minmax(110px, .6fr) minmax(110px, 1fr) 90px 52px; grid-template-areas: 'icon name meter mileage action'; align-items: center; gap: 16px; padding: 15px 0; border-top: 1px solid #e9ede4; }
+.shoe-icon { grid-area: icon; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 9px; background: #f1f3ec; color: var(--shoe-color); }
+.shoe-icon svg { width: 27px; height: 27px; }
+.shoe-name { grid-area: name; min-width: 0; }
+.shoe-name h3 { font-size: 13px; line-height: 1.5; font-weight: 650; }
+.shoe-name > span { display: block; font-size: 10px; line-height: 1.7; color: var(--shoe-color); }
+.shoe-meter-column { grid-area: meter; min-width: 0; }
+.shoe-meter { position: relative; height: 7px; margin: 4px 0 8px; }
+.shoe-meter-colors { position: absolute; inset: 0; border-radius: 5px; background: linear-gradient(90deg, #43824f 0%, #b89d42 50%, #b8603e 75%, #701c2c 100%); }
+.shoe-meter-remaining { position: absolute; inset: 0 0 0 var(--shoe-position); background: #fffefbd9; border-radius: 0 5px 5px 0; }
+.shoe-meter-marker { position: absolute; top: 50%; left: var(--shoe-position); width: 11px; height: 11px; background: var(--shoe-color); border: 2px solid var(--running-panel); border-radius: 50%; box-shadow: 0 0 0 1px #233a301f; transform: translate(-50%, -50%); }
+.shoe-remaining { display: block; color: var(--running-muted); font-size: 10px; line-height: 1.5; }
+.shoe-mileage { grid-area: mileage; text-align: right; font-variant-numeric: tabular-nums; }
+.shoe-mileage strong { display: block; color: var(--shoe-color); font: 700 21px/1.25 Manrope, sans-serif; letter-spacing: -.7px; white-space: nowrap; }
+.shoe-mileage strong > span { font: 500 11px 'DM Sans', sans-serif; letter-spacing: 0; }
+.shoe-mileage > span { display: block; color: var(--running-muted); font-size: 10px; line-height: 1.8; }
+.shoe-action { grid-area: action; padding: 7px 0; border: 1px solid #dfe5d9; border-radius: 6px; color: #62715b; background: transparent; cursor: pointer; font-size: 10px; }
+.shoe-action:hover { color: #233a30; background: #edf1e7; border-color: #aebeaa; }
+.shoe-card-footer { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 11px 0; border-top: 1px solid #e9ede4; font-size: 10px; color: #7a8673; }
+.shoe-card-footer button, .shoe-undo button { color: var(--running-green); background: transparent; padding: 3px 0; border: 0; font-size: 11px; cursor: pointer; }
+.shoe-card-footer button > span { margin-left: 5px; }
+.shoe-card-footer button:disabled { cursor: default; opacity: .5; }
+.shoe-undo { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 9px 11px; margin: 1px 0 10px; background: var(--running-wash); border-radius: 7px; font-size: 11px; color: var(--running-muted); }
+.shoe-undo button { font-weight: 650; }
+.shoe-empty { padding: 20px 0; font-size: 12px; line-height: 1.7; color: var(--running-muted); border-top: 1px solid #e9ede4; }
+.shoe-retired-section { border-top: 1px solid #e9ede4; padding-top: 13px; }
+.shoe-retired-section > h3 { color: #7a8673; font-size: 11px; font-weight: 550; margin-bottom: 9px; }
+.shoe-retired-section .shoe-row:first-child { border-top: 0; }
+.shoe-is-retired .shoe-icon, .shoe-is-retired .shoe-meter-column { opacity: .45; }
+.shoe-is-retired .shoe-name > span, .shoe-is-retired .shoe-mileage strong { color: #7a8673; }
+@media (max-width: 620px) {
+  .shoe-rotation { padding: 16px 14px 0; }
+  .shoe-row { grid-template-columns: 32px minmax(0, 1fr) 68px; grid-template-areas: 'icon name mileage' '. meter action'; gap: 9px 12px; padding: 14px 0; }
+  .shoe-icon { width: 32px; height: 32px; }
+  .shoe-icon svg { width: 25px; height: 25px; }
+  .shoe-mileage strong { font-size: 20px; }
+  .shoe-action { min-height: 32px; }
+  .shoe-meter { margin-bottom: 6px; }
+}
+@media (pointer: coarse) {
+  .shoe-action, .shoe-card-footer button, .shoe-undo button { min-height: 44px; }
+}

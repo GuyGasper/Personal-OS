@@ -43,10 +43,12 @@ class FakeDeployment:
             raise RuntimeError("Patch rejected")
         self.patches.append((name, desired, dry_run))
         if not dry_run:
-            current = self.deployments[name]["spec"]["template"]["spec"]["containers"][0]
+            pod = self.deployments[name]["spec"]["template"]["spec"]
+            current = pod["containers"][0]
             if current["image"] != expected:
                 raise RuntimeError("Concurrent image update")
             current["image"] = desired
+            pod.setdefault("nodeSelector", {})["workload"] = deploy.NAMESPACE
 
     def rollback(self, name, container, expected, desired, database_snapshot):
         self.patch(name, container, expected, desired)
@@ -197,6 +199,59 @@ class DeployReleaseTest(unittest.TestCase):
         self.assertNotIn("replicas", payload["spec"])
 
 
+    def test_patches_restore_worker_selector_on_both_components_and_dry_runs(self):
+        client = deploy.Deployment("selected-context")
+        for component, (name, container) in deploy.COMPONENTS.items():
+            for selector in (None, {}, {"workload": "wrong-worker"}, {"workload": deploy.NAMESPACE}):
+                for dry_run in (False, True):
+                    with self.subTest(component=component, selector=selector, dry_run=dry_run):
+                        document = self.client.get(name)
+                        document["spec"]["template"]["spec"]["nodeSelector"] = selector
+                        with patch.object(client, "get", return_value=document), patch.object(client, "kubectl") as kubectl:
+                            client.patch(name, container, component + ":old", IMAGES[component], dry_run=dry_run)
+                        payload = json.loads(kubectl.call_args.kwargs["input_text"])
+                        self.assertEqual(payload["spec"]["template"]["spec"]["nodeSelector"],
+                                         {"workload": deploy.NAMESPACE})
+                        self.assertIn("--type=strategic", kubectl.call_args.args)
+                        self.assertEqual("--dry-run=server" in kubectl.call_args.args, dry_run)
+
+    def test_image_rollback_keeps_worker_selector_on_both_components(self):
+        client = deploy.Deployment("selected-context")
+        for component, (name, container) in deploy.COMPONENTS.items():
+            with self.subTest(component=component):
+                document = self.client.get(name)
+                document["spec"]["template"]["spec"]["containers"][0]["image"] = IMAGES[component]
+                with patch.object(client, "get", return_value=document), patch.object(client, "kubectl") as kubectl:
+                    client.patch(name, container, IMAGES[component], component + ":old")
+                pod = json.loads(kubectl.call_args.kwargs["input_text"])["spec"]["template"]["spec"]
+                self.assertEqual(pod["nodeSelector"], {"workload": deploy.NAMESPACE})
+                self.assertEqual(pod["containers"][0]["image"], component + ":old")
+
+    def test_unchanged_images_still_reconcile_missing_and_wrong_worker_selectors(self):
+        for component, (name, container) in deploy.COMPONENTS.items():
+            pod = self.client.deployments[name]["spec"]["template"]["spec"]
+            pod["containers"][0]["image"] = IMAGES[component]
+            if component == "frontend":
+                pod["nodeSelector"] = {"workload": "wrong-worker", "disk": "ssd"}
+        self.run_deploy()
+        for name, container in deploy.COMPONENTS.values():
+            self.assertTrue(any(target == name and not dry_run for target, image, dry_run in self.client.patches))
+            self.assertEqual(self.client.get(name)["spec"]["template"]["spec"]["nodeSelector"]["workload"], deploy.NAMESPACE)
+        self.assertEqual(self.client.get(deploy.COMPONENTS["frontend"][0])["spec"]["template"]["spec"]["nodeSelector"]["disk"], "ssd")
+        self.smoke.assert_called_once()
+
+    def test_successful_rollout_with_missing_selector_cannot_pass_release(self):
+        original = self.client.rollout
+        def lose_selector(name, seconds=300):
+            original(name, seconds)
+            if seconds == 300:
+                self.client.deployments[name]["spec"]["template"]["spec"].pop("nodeSelector", None)
+        self.client.rollout = lose_selector
+        with self.assertRaisesRegex(RuntimeError, "must select the workload="):
+            self.run_deploy()
+        self.assert_previous()
+        self.smoke.assert_not_called()
+
     def test_database_configuration_preserves_other_environment_sources(self):
         document = self.client.get("personal-os-api")
         pod = document["spec"]["template"]["spec"]
@@ -221,6 +276,7 @@ class DeployReleaseTest(unittest.TestCase):
             client.patch("personal-os-frontend", "frontend", "frontend:old", IMAGES["frontend"])
         payload = json.loads(kubectl.call_args.kwargs["input_text"])
         self.assertEqual(payload["spec"]["template"]["spec"], {
+            "nodeSelector": {"workload": "personal-os"},
             "containers": [{"name": "frontend", "image": IMAGES["frontend"]}]})
 
     def test_kubectl_targets_only_the_personal_os_namespace(self):
@@ -272,6 +328,7 @@ class DeployReleaseTest(unittest.TestCase):
         with patch.object(client, "get", return_value=document), patch.object(client, "kubectl") as kubectl:
             client.rollback("personal-os-api", "api", IMAGES["api"], "api:old", snapshot)
         restored = json.loads(kubectl.call_args.kwargs["input_text"])["spec"]["template"]["spec"]
+        self.assertEqual(restored["nodeSelector"], {"workload": "personal-os"})
         self.assertEqual(restored["containers"][0]["image"], "api:old")
         self.assertEqual(restored["volumes"], [{"name": "database-ca", "$patch": "delete"}])
         restored_api = restored["containers"][0]

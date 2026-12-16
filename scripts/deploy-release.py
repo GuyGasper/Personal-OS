@@ -143,7 +143,9 @@ class Deployment:
         if self.image(deployment, container) != expected:
             raise RuntimeError(f"{name} changed outside this deployment; refusing to overwrite it")
         container_patch = {"name": container, "image": desired}
-        pod_patch = {"containers": [container_patch]}
+        # Reconcile placement on every release and rollback, including older
+        # deployments whose worker selector was never installed or has drifted.
+        pod_patch = {"containers": [container_patch], "nodeSelector": {"workload": NAMESPACE}}
         if (name, container) == COMPONENTS["api"]:
             if database_restore is None:
                 pod_patch["volumes"] = self.database_patch(deployment, container_patch)
@@ -219,14 +221,17 @@ def promote(client, images, smoke, snapshot, dry_run=False, manage_strava=False)
     worker_changed = False
     try:
         for component, (name, container) in COMPONENTS.items():
-            if component == "api" or previous[component] != images[component]:
-                # Record intent before patch: an API timeout may hide a successful mutation.
-                changed.append(component)
-                print(f"Updating {name}; waiting before starting the next component.", flush=True)
-                client.patch(name, container, previous[component], images[component])
+            # Reconcile selectors even when the image digest is unchanged.
+            # Record intent before patch: a timeout may hide a successful mutation.
+            changed.append(component)
+            print(f"Updating {name}; waiting before starting the next component.", flush=True)
+            client.patch(name, container, previous[component], images[component])
             client.rollout(name)
-            if client.image(client.get(name), container) != images[component]:
+            deployment = client.get(name)
+            if client.image(deployment, container) != images[component]:
                 raise RuntimeError(f"{name} is not running the requested image")
+            if (deployment["spec"]["template"]["spec"].get("nodeSelector") or {}).get("workload") != NAMESPACE:
+                raise RuntimeError(f"{name} must select the workload={NAMESPACE} worker")
         # Retry briefly for backend draining and load balancer reconciliation.
         for attempt in range(3):
             try:

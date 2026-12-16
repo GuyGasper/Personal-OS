@@ -305,6 +305,12 @@ registry digest references for both images. The deployment job consumes this
 artifact automatically and saves previous image references in
 `deployment-<commit-sha>-<attempt>` for recovery (retained for 30 days).
 
+Every release and image rollback explicitly sets `nodeSelector.workload=personal-os`
+on the API and frontend. Placement is reconciled even when image digests are
+unchanged and checked after each rollout before the release can succeed. This
+matches the infrastructure manifests and keeps Personal OS on its own worker,
+preserving the wedding worker's rollout capacity.
+
 Routine deployments reuse the load balancer, TLS/pull secrets, and existing
 workload configuration. The bootstrap script below still handles initial
 manifest and secret creation. See [automated deployment](docs/deployment.md)

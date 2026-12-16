@@ -4,6 +4,8 @@ import java.sql.Connection;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -74,7 +76,16 @@ class StravaSync implements CommandLineRunner {
         } else {
             access = cipher.decrypt(state.accessToken());
         }
-        if (client.athlete(access).path("id").asLong() != settings.athleteId()) throw new StravaFailure("ATHLETE_MISMATCH");
+        var athlete = client.athlete(access);
+        if (athlete.path("id").asLong() != settings.athleteId()) throw new StravaFailure("ATHLETE_MISMATCH");
+        List<StravaRepository.Shoe> shoes = null;
+        String shoeError = null;
+        if (athlete.path("resource_state").asInt() != 3 || !athlete.has("shoes") || athlete.path("shoes").isNull()) {
+            shoeError = "PROFILE_SCOPE_REQUIRED";
+        } else {
+            try { shoes = shoes(athlete.path("shoes")); }
+            catch (StravaFailure error) { shoeError = "INVALID_SHOE_RESPONSE"; }
+        }
         boolean full = state.lastFullSyncAt() == null
                 || !state.lastFullSyncAt().plus(settings.fullSyncHours(), ChronoUnit.HOURS).isAfter(now);
         Instant after = full ? null : now.minus(settings.lookbackDays(), ChronoUnit.DAYS);
@@ -88,7 +99,30 @@ class StravaSync implements CommandLineRunner {
         }
         if (!complete) throw new StravaFailure("PAGE_LIMIT_EXCEEDED");
         repository.snapshot(activities, after, now, Instant.now(), full);
+        if (shoes != null) repository.shoeSnapshot(shoes, Instant.now());
+        else repository.shoeFailure(shoeError);
         log.info("Strava sync completed: {} activities, full reconciliation={}", activities.size(), full);
+    }
+
+    private static List<StravaRepository.Shoe> shoes(JsonNode data) {
+        if (!data.isArray() || data.size() > 1000) throw new StravaFailure("INVALID_SHOE_RESPONSE");
+        var shoes = new ArrayList<StravaRepository.Shoe>();
+        var ids = new HashSet<String>();
+        for (var shoe : data) {
+            String id = requiredText(shoe, "id");
+            String name = requiredText(shoe, "name");
+            if (!id.matches("[A-Za-z0-9_-]{1,64}") || name.length() > 255 || !ids.add(id)
+                    || !shoe.path("distance").isNumber()
+                    || (shoe.has("primary") && !shoe.path("primary").isBoolean())
+                    || (shoe.has("retired") && !shoe.path("retired").isBoolean()))
+                throw new StravaFailure("INVALID_SHOE_RESPONSE");
+            double distance = shoe.path("distance").asDouble();
+            if (!Double.isFinite(distance) || distance < 0) throw new StravaFailure("INVALID_SHOE_RESPONSE");
+            // Follow the athlete's current shoe list, and honor an explicit retirement flag if supplied.
+            if (!shoe.path("retired").asBoolean(false))
+                shoes.add(new StravaRepository.Shoe(id, name, distance, shoe.path("primary").asBoolean(false)));
+        }
+        return List.copyOf(shoes);
     }
 
     private StravaRepository.Activity activity(JsonNode a) {

@@ -49,6 +49,7 @@ class StravaDatabaseTest {
     void clear() {
         jdbc.update("DELETE FROM strava_activities");
         jdbc.update("DELETE FROM strava_sync_state");
+        jdbc.update("DELETE FROM strava_shoes");
         repository.initialize(42);
     }
     StravaRepository.Activity activity(long id, String name, String date) {
@@ -228,5 +229,40 @@ class StravaDatabaseTest {
         assertEquals(200, request(path, null, event).statusCode());
         assertTrue(repository.state().authorizationRequired());
         assertEquals(0, repository.count());
+    }
+    @Test
+    void shoeImportsReplaceTheActiveListRetainLastGoodDataOnFailureAndPurgeOnRevocation() throws Exception {
+        var initial = request("/api/running/shoes", null, null);
+        assertEquals(200, initial.statusCode());
+        assertEquals("not_synced", json.readTree(initial.body()).path("status").asText());
+        repository.shoeSnapshot(List.of(new StravaRepository.Shoe("g1", "Daily", 160934.4, true),
+                new StravaRepository.Shoe("g2", "Tempo", 250000, false),
+                new StravaRepository.Shoe("g3", "Long", 640000, false),
+                new StravaRepository.Shoe("g4", "Retiring", 700000, false)), cutoff);
+        repository.shoeSnapshot(repository.shoes().stream().filter(shoe -> !shoe.id().equals("g4")).toList(), cutoff.plusSeconds(1));
+        assertEquals(3, repository.shoes().size());
+        var response = request("/api/running/shoes", null, null);
+        var body = json.readTree(response.body());
+        assertEquals("ready", body.path("status").asText());
+        assertEquals(3, body.path("shoes").size());
+        assertEquals("Daily", body.path("shoes").get(0).path("name").asText());
+        assertEquals(160934.4, body.path("shoes").get(0).path("distanceMeters").asDouble());
+        assertFalse(response.body().contains("athleteId"));
+        assertFalse(response.body().contains("token"));
+        assertEquals("no-store", response.headers().firstValue("Cache-Control").orElseThrow());
+        repository.shoeFailure("PROFILE_SCOPE_REQUIRED");
+        assertEquals("profile_access_required", json.readTree(request("/api/running/shoes", null, null).body()).path("status").asText());
+        assertEquals(3, repository.shoes().size());
+        assertEquals(cutoff.plusSeconds(1), repository.shoeStatus().updatedAt());
+        assertThrows(Exception.class, () -> repository.shoeSnapshot(List.of(
+                new StravaRepository.Shoe("g1", "First", 10, false), new StravaRepository.Shoe("g1", "Duplicate", 20, false)), cutoff.plusSeconds(2)));
+        assertEquals(3, repository.shoes().size());
+        repository.shoeSnapshot(List.of(), cutoff.plusSeconds(3));
+        assertEquals(0, repository.shoes().size());
+        repository.shoeSnapshot(List.of(new StravaRepository.Shoe("g1", "Daily", 160934.4, true)), cutoff.plusSeconds(4));
+        repository.revoke();
+        assertEquals(0, repository.shoes().size());
+        assertEquals("authorization_required", json.readTree(request("/api/running/shoes", null, null).body()).path("status").asText());
+        assertThrows(StravaFailure.class, () -> repository.shoeSnapshot(List.of(new StravaRepository.Shoe("g1", "Late", 20, false)), cutoff));
     }
 }

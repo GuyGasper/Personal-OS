@@ -50,9 +50,11 @@ class StravaRepository {
         transactions.executeWithoutResult(tx -> {
             jdbc.update("""
                     UPDATE strava_sync_state SET authorization_required=true, access_token=NULL,
-                    refresh_token=NULL, expires_at=NULL, last_error='AUTHORIZATION_REQUIRED' WHERE id=1
+                    refresh_token=NULL, expires_at=NULL, last_error='AUTHORIZATION_REQUIRED',
+                        last_shoe_sync_at=NULL, shoe_sync_error='AUTHORIZATION_REQUIRED' WHERE id=1
                     """);
             jdbc.update("DELETE FROM strava_activities");
+            jdbc.update("DELETE FROM strava_shoes");
         });
     }
 
@@ -94,6 +96,41 @@ class StravaRepository {
                     """, timestamp(syncedAt), full, timestamp(before));
         });
     }
+
+    void shoeSnapshot(List<Shoe> shoes, Instant syncedAt) {
+        transactions.executeWithoutResult(tx -> {
+            Boolean authorized = jdbc.queryForObject(
+                    "SELECT NOT authorization_required FROM strava_sync_state WHERE id=1 FOR UPDATE", Boolean.class);
+            if (!Boolean.TRUE.equals(authorized)) throw new StravaFailure("AUTHORIZATION_REQUIRED");
+            jdbc.update("DELETE FROM strava_shoes");
+            jdbc.batchUpdate("""
+                    INSERT INTO strava_shoes (id, name, distance_meters, primary_shoe, synced_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """, shoes, 200, (s, shoe) -> {
+                s.setString(1, shoe.id()); s.setString(2, shoe.name()); s.setDouble(3, shoe.distanceMeters());
+                s.setBoolean(4, shoe.primary()); s.setTimestamp(5, timestamp(syncedAt));
+            });
+            jdbc.update("UPDATE strava_sync_state SET last_shoe_sync_at=?, shoe_sync_error=NULL WHERE id=1", timestamp(syncedAt));
+        });
+    }
+
+    void shoeFailure(String code) {
+        jdbc.update("UPDATE strava_sync_state SET shoe_sync_error=? WHERE id=1 AND NOT authorization_required", code);
+    }
+
+    ShoeStatus shoeStatus() {
+        return jdbc.query("SELECT last_shoe_sync_at, shoe_sync_error, authorization_required FROM strava_sync_state WHERE id=1",
+                (r, row) -> new ShoeStatus(instant(r.getTimestamp("last_shoe_sync_at")), r.getString("shoe_sync_error"),
+                        r.getBoolean("authorization_required"))).stream().findFirst().orElse(null);
+    }
+
+    List<Shoe> shoes() {
+        return jdbc.query("SELECT id, name, distance_meters, primary_shoe FROM strava_shoes ORDER BY primary_shoe DESC, name, id",
+                (r, row) -> new Shoe(r.getString("id"), r.getString("name"), r.getDouble("distance_meters"), r.getBoolean("primary_shoe")));
+    }
+
+    record Shoe(String id, String name, double distanceMeters, boolean primary) {}
+    record ShoeStatus(Instant updatedAt, String error, boolean authorizationRequired) {}
 
     List<Activity> activities(int limit, int offset) {
         return jdbc.query("""

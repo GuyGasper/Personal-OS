@@ -142,4 +142,47 @@ class StravaSyncTest {
         bytes[bytes.length - 1] ^= 1;
         assertThrows(StravaFailure.class, () -> cipher.decrypt(Base64.getEncoder().encodeToString(bytes)));
     }
+    @Test
+    void importsActiveShoeNamesAndLifetimeDistancesAndHonorsRetirement() throws Exception {
+        when(client.athlete("access")).thenReturn(json.readTree("""
+                {"id":42,"resource_state":3,"shoes":[
+                  {"id":"g1","name":"Daily trainer","distance":160934.4,"primary":true},
+                  {"id":"g2","name":"Tempo pair","distance":296437.2,"primary":false},
+                  {"id":"g3","name":"Long-run pair","distance":643737.6,"primary":false},
+                  {"id":"g4","name":"Retired pair","distance":700000,"retired":true}]}
+                """));
+        when(client.activities(eq("access"), isNull(), any(), eq(1))).thenReturn(json.readTree("[]"));
+        sync.run();
+        ArgumentCaptor<List<StravaRepository.Shoe>> captured = ArgumentCaptor.forClass(List.class);
+        verify(repository).shoeSnapshot(captured.capture(), any());
+        var shoes = captured.getValue();
+        assertEquals(3, shoes.size());
+        assertEquals("Daily trainer", shoes.getFirst().name());
+        assertEquals(160934.4, shoes.getFirst().distanceMeters());
+        assertTrue(shoes.stream().anyMatch(shoe -> shoe.id().equals("g3") && shoe.distanceMeters() > 350 * 1609.344));
+        verify(client, times(1)).athlete("access");
+    }
+
+    @Test
+    void missingOrMalformedShoeDataPreservesThePreviousShoeSnapshotAndStillSyncsActivities() throws Exception {
+        when(client.activities(eq("access"), isNull(), any(), eq(1))).thenReturn(json.readTree("[]"));
+        for (var profile : List.of("{\"id\":42}", "{\"id\":42,\"resource_state\":2,\"shoes\":[]}", "{\"id\":42,\"resource_state\":3,\"shoes\":{}}",
+                "{\"id\":42,\"resource_state\":3,\"shoes\":[{\"id\":\"g1\",\"name\":\"Bad\",\"distance\":-1}]}",
+                "{\"id\":42,\"resource_state\":3,\"shoes\":[{\"id\":\"g1\",\"name\":\"Bad\",\"distance\":0},{\"id\":\"g1\",\"name\":\"Duplicate\",\"distance\":1}]}")) {
+            clearInvocations(repository);
+            when(client.athlete("access")).thenReturn(json.readTree(profile));
+            sync.run();
+            verify(repository).snapshot(anyList(), any(), any(), any(), anyBoolean());
+            verify(repository, never()).shoeSnapshot(anyList(), any());
+            verify(repository).shoeFailure(json.readTree(profile).path("resource_state").asInt() != 3 ? "PROFILE_SCOPE_REQUIRED" : "INVALID_SHOE_RESPONSE");
+        }
+    }
+
+    @Test
+    void aValidEmptyShoeListClearsRetiredShoesAfterSuccessfulSync() throws Exception {
+        when(client.athlete("access")).thenReturn(json.readTree("{\"id\":42,\"resource_state\":3,\"shoes\":[]}"));
+        when(client.activities(eq("access"), isNull(), any(), eq(1))).thenReturn(json.readTree("[]"));
+        sync.run();
+        verify(repository).shoeSnapshot(eq(List.of()), any());
+    }
 }

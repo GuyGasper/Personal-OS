@@ -38,11 +38,11 @@ Strava deauthorization webhook ────┘
   require reauthorization. The seed refresh token is never silently reused after
   revocation.
 
-This version stores summary metrics, not GPS traces, streams, photos, segment
-efforts, gear, or detailed activity responses. Distance/elevation are meters,
+This version stores activity summary metrics and active-shoe names and lifetime
+distances, not GPS traces, streams, photos, segment efforts, or detailed activities. Distance/elevation are meters,
 speed is meters/second, durations are seconds, and timestamps are UTC.
-Missing heart-rate/speed measurements remain null. Profile data is used only to
-verify the athlete ID.
+Missing heart-rate/speed measurements remain null. Profile data verifies the athlete ID and supplies the shoe list; other profile
+fields are not stored.
 
 ## One-time authorization
 
@@ -55,7 +55,7 @@ python3 scripts/strava-authorize.py --client-id '<app-id>'
 
 The helper prompts for the client secret, prints the consent URL, then prompts
 for the complete callback URL. It validates OAuth state, the callback destination
-and `activity:read_all` scope, then discovers your numeric athlete ID from Strava's
+and `read`, `activity:read_all`, and `profile:read_all` scopes, then discovers your numeric athlete ID from Strava's
 OAuth response. You do not need to find the ID or resolve a vanity username.
 Optionally pass `--athlete-id '<numeric-id>'` to verify the authorized account.
 No callback server is needed:
@@ -70,7 +70,7 @@ It creates ignored, owner-only files under `.local/strava/`:
 
 ## Tokens and server configuration
 
-The public mileage graph needs no token, login, root `.env`, or frontend secret.
+The public mileage graph and shoe card need no browser token, login, root `.env`, or frontend secret.
 It reads daily totals already stored in PostgreSQL. The remaining credentials
 serve the import worker, private read endpoints, and deauthorization webhook:
 
@@ -134,11 +134,78 @@ the end, the end cannot be later than today in the requested timezone, and the
 window is limited to 36,600 inclusive days to bound public responses. Invalid
 dates, ranges, or timezones return HTTP 400. No token is required.
 
+## Shoe rotation and retirement
+
+The shoe card reads `GET /api/running/shoes`. Names and lifetime distances come
+from the detailed `GET /athlete` response already fetched by the hourly worker;
+no additional Strava request per shoe is needed. The browser converts meters to
+miles and uses the existing green-to-dark-red scale, clamped at 350 miles.
+This is a visual mileage target, not an automatic retirement rule.
+
+Strava is the source of truth for the active shoe list. Retire or restore a pair
+in Strava's My Gear settings. On the next successful import, this card follows
+that updated list. It has no separate app-only Retire, Restore, or Hide setting.
+The public API does not document a retirement flag; the importer reconciles the
+complete active-shoe list and also honors `retired: true` if Strava supplies it.
+Removal from the list can mean retirement or deletion; the app does not invent a
+retirement label for omitted shoes or expose a retired-shoe history.
+
+Only a detailed athlete response (`resource_state: 3`) with a completely valid
+`shoes` array can replace the saved shoe snapshot. A valid empty array clears the
+card when no shoes remain active. Missing profile permission, malformed shoe
+records, failed activity imports, and network/rate-limit errors preserve the last
+good shoe data. Missing profile permission does not stop activity imports.
+Deauthorization immediately purges shoe and activity data, and an in-flight job
+cannot restore either after revocation.
+
+The endpoint exposes only shoes, the last successful shoe import time, and one
+of `ready`, `not_synced`, `profile_access_required`, `authorization_required`, or
+`unavailable`. It never exposes athlete profile fields or credentials. Shoe names
+and mileage are intentionally public, like the running graph. **Refresh shoes**
+rereads the database; it does not trigger a Strava API call or a sync job.
+
+### Grant profile access to an existing installation
+
+Existing refresh tokens do not gain `profile:read_all` automatically. Perform
+one new consent flow before expecting live shoe names to appear:
+
+1. Deploy the updated API and worker images so the API applies V7. In production,
+   suspend the Strava CronJob and let any running sync job finish before changing
+   credentials. For local use, let any running worker finish.
+2. Run the helper against your existing private files and authorize all requested
+   scopes in Strava:
+
+   ```bash
+   python3 scripts/strava-authorize.py --client-id '<existing-app-id>' --reauthorize
+   ```
+
+   The helper verifies the same app and athlete, updates only the refresh token
+   in `.local/strava/sync.env`, and preserves the encryption key and `api.env`.
+   It never prints credentials. Do not create a new encryption key for this change.
+3. For production, reinstall `strava-sync-credentials` from the updated `sync.env`
+   using the existing installation commands below. Keep `strava-api-credentials`
+   unchanged. Local Compose reads the updated file on the next worker run.
+4. While no sync worker is running, use the application database role to clear
+   the previously persisted OAuth credentials so the next worker uses the newly
+   authorized seed. This preserves activity and shoe records:
+
+   ```sql
+   UPDATE personal_os.strava_sync_state
+   SET access_token=NULL, refresh_token=NULL, expires_at=NULL,
+       authorization_required=false, last_full_sync_at=NULL,
+       last_error=NULL, shoe_sync_error=NULL
+   WHERE id=1;
+   ```
+
+5. Run one manual sync job (or the local worker command below). Confirm
+   `/api/running/shoes` reports `ready` and shows your active pairs, then restore
+   the CronJob's previous scheduling state. No browser token entry is needed.
+
 ## Local run
 
 ```bash
 docker compose -f compose.yaml -f compose.strava.yaml up --build -d personal-os-api frontend
-# Wait for this endpoint to return 200; the API applies V2 first.
+# Wait for this endpoint to return 200; the API applies all migrations, including V7 shoes.
 curl --fail http://localhost:8081/health/ready
 docker compose -f compose.yaml -f compose.strava.yaml run --build --rm strava-sync
 ```
@@ -157,6 +224,7 @@ characters. This does not affect the public mileage endpoint.
 
 | Route | Access | Response |
 | --- | --- | --- |
+| `GET /api/running/shoes` | Public; no token | Current active shoes (`id`, `name`, `distanceMeters`, `primary`), `updatedAt`, and safe import `status`; stored database data only |
 | `GET /api/running/mileage?timezone=UTC` | Public; no token | `timezone`, `startDate`, `endDate`, and daily `days` containing `date` and `distanceMeters`; optional paired `startDate`/`endDate` select a window, otherwise the last 365 days; invalid query returns 400 |
 | `GET /api/strava/activities?limit=50&offset=0` | Bearer `STRAVA_READ_TOKEN` | `activities`, `total`, `limit`, `offset`; newest start date first, then descending ID |
 | `GET /api/strava/sync` | Bearer `STRAVA_READ_TOKEN` | `configured`, `authorizationRequired`, last attempt/success/full-sync times, safe error code, activity count |
@@ -167,7 +235,7 @@ and its health checks do not depend on Strava availability.
 
 ## Install on OKE
 
-First deploy the new API image so Flyway creates V2. The worker disables Flyway
+First deploy the new API image so Flyway applies all migrations, including V7 shoes. The worker disables Flyway
 and requires that migration to have succeeded. Use the administrator kubeconfig
 and explicit context for the existing cluster:
 

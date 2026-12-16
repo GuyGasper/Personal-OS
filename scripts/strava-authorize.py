@@ -13,6 +13,9 @@ import urllib.parse
 import urllib.request
 
 
+REQUIRED_SCOPES = ('read', 'activity:read_all', 'profile:read_all')
+
+
 def authorization_code(redirect, expected_redirect, expected_state):
     actual = urllib.parse.urlsplit(redirect)
     expected = urllib.parse.urlsplit(expected_redirect)
@@ -21,8 +24,9 @@ def authorization_code(redirect, expected_redirect, expected_state):
     query = urllib.parse.parse_qs(actual.query)
     if query.get("state") != [expected_state]:
         raise ValueError("OAuth state does not match this authorization attempt")
-    if "activity:read_all" not in query.get("scope", [""])[0].split(","):
-        raise ValueError("Authorize activity:read_all to sync all of your activities")
+    scopes = query.get("scope", [])
+    if len(scopes) != 1 or not set(REQUIRED_SCOPES).issubset(scopes[0].split(",")):
+        raise ValueError("Authorize read, activity:read_all and profile:read_all for activities and shoes")
     code = query.get("code", [])
     if len(code) != 1 or not code[0]:
         raise ValueError("The callback URL contains no authorization code")
@@ -48,6 +52,31 @@ def private_env(path, values):
         stream.writelines(f"{key}={value}\n" for key, value in values.items())
 
 
+def read_private_env(path):
+    values = {}
+    for line in path.read_text().splitlines():
+        if not line or line.startswith("#"):
+            continue
+        key, value = line.split("=", 1)
+        if key in values:
+            raise ValueError("Duplicate environment setting")
+        values[key] = value
+    return values
+
+
+def reauthorized_values(existing, client_id, athlete_id, refresh):
+    if str(client_id) != existing.get("STRAVA_CLIENT_ID") or str(athlete_id) != existing.get("STRAVA_ATHLETE_ID"):
+        raise ValueError("Reauthorization must use the existing client and athlete")
+    if not isinstance(refresh, str) or not refresh:
+        raise ValueError("Strava returned no refresh token")
+    return {**existing, "STRAVA_REFRESH_TOKEN": refresh}
+
+
+def replace_private_env(path, values):
+    temporary = path.with_name(path.name + ".reauthorize-" + secrets.token_hex(6))
+    private_env(temporary, values)
+    os.replace(temporary, path)
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--client-id", required=True, type=int)
@@ -55,6 +84,7 @@ def main():
                         help="Optional safety check; otherwise discover the athlete ID from OAuth")
     parser.add_argument("--redirect-uri", default="http://localhost/strava/callback")
     parser.add_argument("--directory", type=Path, default=Path(".local/strava"))
+    parser.add_argument("--reauthorize", action="store_true", help="Update an existing sync.env, preserving encryption and API/webhook credentials")
     args = parser.parse_args()
     try:
         if args.client_id <= 0 or (args.athlete_id is not None and args.athlete_id <= 0):
@@ -62,14 +92,24 @@ def main():
         parts = urllib.parse.urlsplit(args.redirect_uri)
         if parts.scheme not in ("https", "http") or not parts.netloc or parts.query or parts.fragment:
             raise ValueError("Select an HTTP(S) redirect URI without a query or fragment")
-        if args.directory.exists():
-            raise ValueError("Select a new private output directory; existing credentials are never overwritten")
+        existing = None
+        if args.reauthorize:
+            existing = read_private_env(args.directory / "sync.env")
+            if str(args.client_id) != existing.get("STRAVA_CLIENT_ID"):
+                raise ValueError("Use the existing Strava client ID")
+            if len(base64.b64decode(existing.get("STRAVA_TOKEN_ENCRYPTION_KEY", ""), validate=True)) != 32:
+                raise ValueError("The existing encryption key must be valid")
+            expected_athlete = int(existing["STRAVA_ATHLETE_ID"])
+            if args.athlete_id is not None and args.athlete_id != expected_athlete:
+                raise ValueError("Use the existing athlete ID")
+        elif args.directory.exists():
+            raise ValueError("Select a new private output directory, or use --reauthorize for the existing account")
         state = secrets.token_urlsafe(32)
         url = "https://www.strava.com/oauth/authorize?" + urllib.parse.urlencode({
             "client_id": args.client_id, "redirect_uri": args.redirect_uri, "response_type": "code",
-            "approval_prompt": "force", "scope": "read,activity:read_all", "state": state,
+            "approval_prompt": "force", "scope": ",".join(REQUIRED_SCOPES), "state": state,
         })
-        client_secret = getpass.getpass("Strava client secret: ")
+        client_secret = existing["STRAVA_CLIENT_SECRET"] if existing else getpass.getpass("Strava client secret: ")
         print("Open this URL and authorize your account:\n" + url)
         print("The localhost page may fail to load. Copy its complete URL after authorization.")
         redirect = getpass.getpass("Complete callback URL (hidden): ")
@@ -80,10 +120,15 @@ def main():
                 headers={"Content-Type": "application/x-www-form-urlencoded"})
         with urllib.request.urlopen(request, timeout=30) as response:
             tokens = json.load(response)
-        athlete_id = authorized_athlete_id(tokens, args.athlete_id)
+        athlete_id = authorized_athlete_id(tokens, expected_athlete if existing else args.athlete_id)
         refresh = tokens.get("refresh_token")
         if not isinstance(refresh, str) or not refresh:
             raise ValueError("Strava returned no refresh token")
+        if existing:
+            replace_private_env(args.directory / "sync.env", reauthorized_values(existing, args.client_id, athlete_id, refresh))
+            print("Updated sync.env. The encryption key and api.env are unchanged.")
+            print("Follow the reauthorization steps in docs/strava.md to install it and reset persisted credentials before syncing.")
+            return
         args.directory.mkdir(parents=True, mode=0o700)
         private_env(args.directory / "sync.env", {
             "STRAVA_ATHLETE_ID": athlete_id, "STRAVA_CLIENT_ID": args.client_id,

@@ -5,6 +5,7 @@ const fixedDate = new Date('2026-11-23T18:00:00Z');
 test.beforeEach(async ({ page }) => {
   await page.route('https://fonts.googleapis.com/**', route => route.abort());
   await page.clock.install({ time: fixedDate });
+  await page.route('**/api/running/shoes', route => route.fulfill({ json: shoeResponse() }));
 });
 
 function mileageResponse(startDate = '2026-08-26', endDate = '2026-11-23') {
@@ -65,7 +66,7 @@ test('shows only the Budgeting and Running tools and opens mileage without a tok
 test('loads 90 days of mileage and inspects weeks in both chart views', async ({ page }) => {
   await mockMileage(page);
   const requests: URL[] = [];
-  page.on('request', request => { if (request.url().includes('/api/')) requests.push(new URL(request.url())); });
+  page.on('request', request => { if (request.url().includes('/api/running/mileage')) requests.push(new URL(request.url())); });
   await page.goto('/running');
   await expect(page.getByRole('heading', { name: 'Weekly mileage' })).toBeVisible();
   await expect(page.locator('.running-summary dd')).toHaveText(['203.0 mi', '15.8 mi', '3']);
@@ -324,29 +325,74 @@ test('typed dates apply with Enter and the picker fits a narrow screen', async (
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy();
 });
 
-test('shoe rotation preview hides retired shoes and supports undo and restore', async ({ page }) => {
+function shoeResponse() {
+  return { status: 'ready', updatedAt: '2026-11-23T12:00:00Z', shoes: [
+    { id: 'g1', name: 'Daily trainer', distanceMeters: 160934.4, primary: true },
+    { id: 'g2', name: 'Tempo pair', distanceMeters: 296437.2, primary: false },
+    { id: 'g3', name: 'Long-run pair', distanceMeters: 643737.6, primary: false },
+  ] };
+}
+
+test('shoe card uses imported names and lifetime miles and follows retirement in Strava', async ({ page }) => {
   await mockMileage(page);
+  let response = shoeResponse();
+  const requests: string[] = [];
+  await page.route('**/api/running/shoes', route => {
+    requests.push(route.request().method());
+    expect(route.request().headers().authorization).toBeUndefined();
+    return route.fulfill({ json: response });
+  });
   await page.goto('/running');
   const card = page.getByRole('region', { name: 'Shoe rotation' });
-  await expect(card.getByText('Preview', { exact: true })).toBeVisible();
   const active = card.getByRole('list', { name: 'Active shoes' });
   await expect(active.getByRole('listitem')).toHaveCount(3);
-  await expect(card.getByRole('meter')).toHaveCount(3);
-  await expect(card.getByRole('meter', { name: 'Long-run pair mileage' })).toHaveAttribute('aria-valuenow', '327.8');
-  await card.getByRole('button', { name: 'Retire Long-run pair', exact: true }).click();
+  await expect(card.getByRole('meter', { name: 'Daily trainer mileage' })).toHaveAttribute('aria-valuetext', '100.0 miles of a 350 mile retirement target');
+  await expect(card.getByRole('meter', { name: 'Long-run pair mileage' })).toHaveAttribute('aria-valuetext', '400.0 miles of a 350 mile retirement target');
+  await expect(card.getByRole('heading', { name: 'Long-run pair', exact: true })).toBeVisible();
+  await expect(card.getByText('Retirement target reached', { exact: true })).toHaveCount(2);
+  await expect(card.getByRole('button', { name: /Retire|Restore|Undo/ })).toHaveCount(0);
+  await expect(card.getByText('Preview', { exact: true })).toHaveCount(0);
+  await expect(card.getByRole('link', { name: 'Manage in Strava' })).toHaveAttribute('href', 'https://www.strava.com/settings/gear');
+  response = { ...response, shoes: response.shoes.filter(shoe => shoe.id !== 'g2') };
+  await card.getByRole('button', { name: 'Refresh shoes' }).click();
   await expect(active.getByRole('listitem')).toHaveCount(2);
-  await expect(active.getByRole('heading', { name: 'Long-run pair', exact: true })).toHaveCount(0);
-  await expect(card.getByRole('status')).toHaveText('Long-run pair retired.');
-  await card.getByRole('button', { name: 'Undo', exact: true }).click();
-  await expect(active.getByRole('listitem')).toHaveCount(3);
-  for (const name of ['Daily trainer', 'Tempo pair', 'Long-run pair']) {
-    await card.getByRole('button', { name: `Retire ${name}`, exact: true }).click();
-  }
-  await expect(card.getByText(/All shoes are retired/)).toBeVisible();
-  await card.getByRole('button', { name: 'Retired (3)' }).click();
-  await expect(card.getByRole('list', { name: 'Retired shoes' }).getByRole('listitem')).toHaveCount(3);
-  await card.getByRole('button', { name: 'Restore Tempo pair', exact: true }).click();
-  await expect(active.getByRole('heading', { name: 'Tempo pair', exact: true })).toBeVisible();
-  await expect(card.getByText('1 active', { exact: true })).toBeVisible();
+  await expect(active.getByRole('heading', { name: 'Tempo pair', exact: true })).toHaveCount(0);
+  expect(requests).toEqual(['GET', 'GET']);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy();
+});
+
+test('shoe import states show clear guidance without sample shoes', async ({ page }) => {
+  await mockMileage(page);
+  for (const [status, message] of [
+    ['not_synced', 'Your shoes will appear after the next Strava import.'],
+    ['profile_access_required', 'Reconnect Strava with profile access to update your shoes.'],
+    ['authorization_required', 'Reconnect Strava to update your shoes.'],
+    ['ready', 'No active shoes in Strava. Retired shoes are hidden from this card.'],
+  ]) {
+    await page.route('**/api/running/shoes', route => route.fulfill({ json: { status, updatedAt: null, shoes: [] } }));
+    await page.goto('/running');
+    const card = page.getByRole('region', { name: 'Shoe rotation' });
+    await expect(card.getByText(message, { exact: true })).toBeVisible();
+    await expect(card.getByRole('meter')).toHaveCount(0);
+  }
+});
+
+test('shoe errors can recover and retain previously imported totals', async ({ page }) => {
+  await mockMileage(page);
+  await page.route('**/api/running/shoes', route => route.fulfill({ json: { ...shoeResponse(), shoes: [{ id: 'g1', name: 'Bad', distanceMeters: -1 }] } }));
+  await page.goto('/running');
+  const card = page.getByRole('region', { name: 'Shoe rotation' });
+  await expect(card.getByRole('alert')).toHaveText('The shoe data response was not recognized.');
+  await expect(card.getByRole('meter')).toHaveCount(0);
+  await page.route('**/api/running/shoes', route => route.fulfill({ json: shoeResponse() }));
+  await card.getByRole('button', { name: 'Refresh shoes' }).click();
+  await expect(card.getByRole('meter')).toHaveCount(3);
+  await page.route('**/api/running/shoes', route => route.fulfill({ status: 503, json: {} }));
+  await card.getByRole('button', { name: 'Refresh shoes' }).click();
+  await expect(card.getByRole('alert')).toHaveText('Your shoes could not be loaded. Please try again.');
+  await expect(card.getByRole('meter')).toHaveCount(3);
+  await page.route('**/api/running/shoes', route => route.fulfill({ json: { ...shoeResponse(), status: 'profile_access_required' } }));
+  await card.getByRole('button', { name: 'Refresh shoes' }).click();
+  await expect(card.getByRole('status')).toHaveText('Reconnect Strava with profile access to update your shoes.');
+  await expect(card.getByRole('meter')).toHaveCount(3);
 });

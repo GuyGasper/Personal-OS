@@ -47,6 +47,19 @@ class RunningController {
         return ResponseEntity.ok().header("Cache-Control", "no-store").body(summarize(runs, zone, start, end));
     }
 
+    @GetMapping("/api/running/shoes")
+    ResponseEntity<Shoes> shoes() {
+        var state = repository.shoeStatus();
+        String status = state == null ? "not_synced" : state.authorizationRequired() ? "authorization_required"
+                : "PROFILE_SCOPE_REQUIRED".equals(state.error()) ? "profile_access_required"
+                : state.error() != null ? "unavailable" : state.updatedAt() == null ? "not_synced" : "ready";
+        var shoes = state == null || state.authorizationRequired() ? List.<StravaRepository.Shoe>of() : repository.shoes();
+        return ResponseEntity.ok().header("Cache-Control", "no-store")
+                .body(new Shoes(shoes, state == null ? null : state.updatedAt(), status));
+    }
+
+    record Shoes(List<StravaRepository.Shoe> shoes, java.time.Instant updatedAt, String status) {}
+
     static Mileage summarize(List<StravaRepository.RunDistance> runs, ZoneId zone, LocalDate start, LocalDate end) {
         var distances = new HashMap<LocalDate, Double>();
         for (var run : runs) {

@@ -71,6 +71,7 @@ npm run dev
 | `GET /api/status` | Service name, UP status, version, UTC time, and planned modules |
 | `GET /api`, `GET /api/` | Same status response |
 | `GET /api/running/mileage?timezone=America/Chicago` | Public daily running distances; optional paired `startDate`/`endDate`, defaulting to the last 365 local days |
+| `GET /api/running/shoes` | Public imported Strava shoe names and lifetime distances; follows the active list in Strava |
 | `GET /api/strava/activities` | Private, paginated locally stored Strava activities |
 | `GET /api/strava/sync` | Private sync timestamps, activity count and safe error codes |
 | `GET /health/live` | Kubernetes liveness; independent of external systems |

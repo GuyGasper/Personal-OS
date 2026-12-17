@@ -16,7 +16,8 @@ SHA = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})")
 NAMESPACE = "personal-os"
 BUDGET_SECRET = "budget-plaid-credentials"
 BUDGET_KEYS = ("BUDGET_ENABLED", "BUDGET_API_TOKEN", "BUDGET_TOKEN_ENCRYPTION_KEY", "PLAID_CLIENT_ID",
-               "PLAID_SECRET", "PLAID_ENVIRONMENT", "PLAID_REDIRECT_URI")
+               "PLAID_SECRET", "PLAID_ENVIRONMENT", "PLAID_REDIRECT_URI",
+               "TASTYTRADE_CLIENT_SECRET", "TASTYTRADE_REFRESH_TOKEN")
 
 
 def release_images(path, source_sha, registry, namespace):

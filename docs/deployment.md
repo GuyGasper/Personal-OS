@@ -88,6 +88,24 @@ The API promotion also installs optional references to the namespace-local
 separately after the budgeting release is running. See the
 [deployed Sandbox smoke check](../README.md#deployed-sandbox-smoke-check).
 
+### Net Worth
+
+Open **Budgeting → Net Worth**. The first release uses existing USD Plaid
+balances, and future bank syncs add a daily snapshot. Credit and loan balances
+count as liabilities when money is owed. Use **Add account** for each manual
+holding, then **Add valuation** with the statement date and USD value. A second
+valuation for the same date replaces that day's entry. Excluding an account
+removes it from both the total and the chart.
+
+For tastytrade, create a personal OAuth application and a read-only grant.
+Add `TASTYTRADE_CLIENT_SECRET` and `TASTYTRADE_REFRESH_TOKEN` to the existing
+`budget-plaid-credentials` Kubernetes Secret, preserving its current keys.
+Keep both values out of Git. Restart the API deployment after updating the
+Secret, then select **Refresh tastytrade** on the Net Worth page. The connector
+uses the same environment as Budgeting, so use credentials for the matching
+live or test environment. Local Compose accepts the same two variables.
+[tastytrade OAuth setup](https://developer.tastytrade.com/docs/authentication/oauth2/)
+
 OCI NSG rules have no expiry enforced by this workflow. If GitHub loses the runner
 or forcibly terminates it before cleanup, its rule may remain. The next deployment
 removes matching rules from this repository older than one hour, checking that

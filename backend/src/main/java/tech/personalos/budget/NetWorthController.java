@@ -1,0 +1,77 @@
+package tech.personalos.budget;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.util.UUID;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+import static tech.personalos.budget.LedgerRepository.invalid;
+
+@RestController
+@RequestMapping("/api/budget/net-worth")
+class NetWorthController {
+    private final NetWorthRepository repository;
+    private final TastytradeClient tastytrade;
+
+    NetWorthController(NetWorthRepository repository, TastytradeClient tastytrade) {
+        this.repository = repository;
+        this.tastytrade = tastytrade;
+    }
+
+    @GetMapping
+    Dashboard dashboard() {
+        LocalDate today = LocalDate.now(ZoneOffset.UTC);
+        return new Dashboard(today, tastytrade.configured(), repository.portfolio(today));
+    }
+
+    @PostMapping("/accounts")
+    @ResponseStatus(HttpStatus.CREATED)
+    Created createAccount(@RequestBody ManualAccount body) {
+        String name = body.name() == null ? "" : body.name().strip();
+        if (name.isEmpty() || name.length() > 120 || name.indexOf('\0') >= 0 || body.liability() == null)
+            throw invalid("Provide an account name and type.");
+        return new Created(repository.createManual(name, body.liability()));
+    }
+
+    @PutMapping("/accounts/{id}/valuation")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void valuation(@PathVariable UUID id, @RequestBody Valuation body) {
+        if (body.date() == null || body.date().getYear() < 1900 || body.date().isAfter(LocalDate.now(ZoneOffset.UTC)))
+            throw invalid("Choose a valuation date on or before today.");
+        if (body.amount() == null || !body.amount().matches("[0-9]{1,15}(\\.[0-9]{1,2})?"))
+            throw invalid("Enter a valid USD amount with up to two decimal places.");
+        String note = body.note() == null ? "" : body.note().strip();
+        if (note.length() > 500 || note.indexOf('\0') >= 0) throw invalid("Keep notes to 500 characters.");
+        repository.saveManual(id, body.date(), new BigDecimal(body.amount()), note.isEmpty() ? null : note);
+    }
+
+    @PutMapping("/accounts/{id}/inclusion")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void include(@PathVariable UUID id, @RequestBody Inclusion body) {
+        if (body.included() == null) throw invalid("Choose whether to include this account.");
+        repository.setIncluded(id, body.included());
+    }
+
+    @PostMapping("/tastytrade/refresh")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void refreshTastytrade() {
+        Instant observed = Instant.now();
+        repository.captureTastytrade(tastytrade.balances(), observed);
+    }
+
+    @ExceptionHandler(ResponseStatusException.class)
+    ResponseEntity<Problem> requestError(ResponseStatusException failure) {
+        return ResponseEntity.status(failure.getStatusCode()).body(new Problem(failure.getReason()));
+    }
+
+    record Dashboard(LocalDate today, boolean tastytradeConfigured, NetWorthRepository.Portfolio portfolio) {}
+    record ManualAccount(String name, Boolean liability) {}
+    record Created(UUID id) {}
+    record Valuation(LocalDate date, String amount, String note) {}
+    record Inclusion(Boolean included) {}
+    record Problem(String message) {}
+}

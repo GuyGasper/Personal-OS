@@ -104,6 +104,25 @@ function budgetWrite<T>(method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: strin
 
 const budgetPost = <T,>(path: string, body?: object) => budgetWrite<T>('POST', path, body);
 
+export type NetWorthAccount = {
+  id: string; name: string; mask: string | null; source: 'PLAID' | 'TASTYTRADE' | 'MANUAL'; liability: boolean;
+  included: boolean; date: string | null; value: number | null; recordedAt: string | null; note: string | null;
+};
+export type NetWorthPoint = { date: string; value: number };
+export type NetWorthDashboard = {
+  today: string; tastytradeConfigured: boolean;
+  portfolio: { assets: number; liabilities: number; netWorth: number; accounts: NetWorthAccount[];
+    history: NetWorthPoint[]; tastytradeSyncedAt: string | null };
+};
+export const getNetWorth = (signal: AbortSignal) => budgetFetch<NetWorthDashboard>('/net-worth', { signal });
+export const createNetWorthAccount = (name: string, liability: boolean) =>
+  budgetPost<{ id: string }>('/net-worth/accounts', { name, liability });
+export const saveNetWorthValuation = (id: string, valuation: { date: string; amount: string; note: string }) =>
+  budgetWrite<void>('PUT', `/net-worth/accounts/${id}/valuation`, valuation);
+export const includeNetWorthAccount = (id: string, included: boolean) =>
+  budgetWrite<void>('PUT', `/net-worth/accounts/${id}/inclusion`, { included });
+export const refreshTastytradeBalances = () => budgetPost<void>('/net-worth/tastytrade/refresh');
+
 export const getBudgetCategories = (signal: AbortSignal) => budgetFetch<BudgetCategory[]>('/categories', { signal });
 export const getBudgetPeople = (signal: AbortSignal) => budgetFetch<BudgetPerson[]>('/people', { signal });
 export const createBudgetPerson = (name: string) => budgetPost<BudgetPerson>('/people', { name });

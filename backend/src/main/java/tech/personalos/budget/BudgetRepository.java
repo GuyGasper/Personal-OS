@@ -19,8 +19,10 @@ import org.springframework.web.server.ResponseStatusException;
 class BudgetRepository {
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactions;
-    BudgetRepository(JdbcTemplate jdbc, PlatformTransactionManager manager) {
+    private final NetWorthRepository netWorth;
+    BudgetRepository(JdbcTemplate jdbc, PlatformTransactionManager manager, NetWorthRepository netWorth) {
         this.jdbc = jdbc; transactions = new TransactionTemplate(manager);
+        this.netWorth = netWorth;
     }
     void saveItem(String id, String environment, String encryptedToken) {
         int changed = jdbc.update("""
@@ -107,8 +109,10 @@ class BudgetRepository {
                             """, t.id(), LedgerRepository.merchantKey(t.merchantName() == null ? t.name() : t.merchantName()), original.id());
                 }
             }
+            Instant observed = Instant.now();
+            netWorth.capturePlaid(original.id(), accounts, observed);
             jdbc.update("UPDATE plaid_items SET cursor=?, last_success_at=?, reconnect_required=false WHERE id=?",
-                    cursor, Timestamp.from(Instant.now()), original.id());
+                    cursor, Timestamp.from(observed), original.id());
         });
     }
     List<Account> accounts(String environment) {

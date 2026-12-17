@@ -9,6 +9,7 @@ import BudgetConnections from './BudgetConnections';
 import { categoryFilterValue, ReviewQueue, SpendingOverview } from './BudgetOverview';
 import BudgetTransaction from './BudgetTransaction';
 import BudgetSettlements from './BudgetSettlements';
+import NetWorthPage from './NetWorthPage';
 
 const PAGE_SIZE = 8;
 const dateFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
@@ -216,6 +217,7 @@ function BudgetLedger({ session, redirect, onReturned, onEnded }: {
       <div className="budget-toolbar-actions">
         <div className="budget-session">
           {session.environment === 'sandbox' && <span className="budget-badge">Sandbox data</span>}
+          <a className="budget-tool-link" href="/net-worth">Net Worth <span aria-hidden="true">↗</span></a>
           <button type="button" className="text-button" disabled={signOutState === 'busy'} onClick={() => void signOut()}>
             {signOutState === 'busy' ? 'Signing out…' : 'Sign out'}
           </button>
@@ -299,7 +301,7 @@ function BudgetLedger({ session, redirect, onReturned, onEnded }: {
   </>;
 }
 
-export default function BudgetPage({ plaidReturn }: { plaidReturn: boolean }) {
+export default function BudgetPage({ plaidReturn, netWorth }: { plaidReturn: boolean; netWorth: boolean }) {
   const [access, setAccess] = useState<Access>({ state: 'checking' });
   const [recheck, setRecheck] = useState(0);
   const handleEnded = useCallback(() => setAccess({ state: 'signed-out' }), []);
@@ -335,10 +337,11 @@ export default function BudgetPage({ plaidReturn }: { plaidReturn: boolean }) {
 
   return <div className="budget-page">
     {access.state !== 'signed-in' && <section className="hero budget-hero" aria-labelledby="budget-title">
-      <h1 id="budget-title">Budgeting</h1>
-      <p>Your transactions and personal spending, month by month.</p>
+      <h1 id="budget-title">{netWorth ? 'Net Worth' : 'Budgeting'}</h1>
+      <p>{netWorth ? 'Your balances, holdings, and debts over time.' : 'Your transactions and personal spending, month by month.'}</p>
     </section>}
-    {access.state === 'signed-in' ? <BudgetLedger session={access.session} redirect={redirect} onReturned={handleReturned} onEnded={handleEnded} />
+    {access.state === 'signed-in' ? (netWorth ? <NetWorthPage session={access.session} onEnded={handleEnded} />
+      : <BudgetLedger session={access.session} redirect={redirect} onReturned={handleReturned} onEnded={handleEnded} />)
       : access.state === 'signed-out' ? <BudgetSignIn onSuccess={session => setAccess({ state: 'signed-in', session })}
         onDisabled={() => setAccess({ state: 'disabled' })} />
       : <section className="budget-card budget-notice">

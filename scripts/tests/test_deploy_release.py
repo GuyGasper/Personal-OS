@@ -193,7 +193,8 @@ class DeployReleaseTest(unittest.TestCase):
             for key in ("JDBC_URL", "DB_USERNAME", "DB_PASSWORD")] + [
             {"name": key, "valueFrom": {"secretKeyRef": {"name": "budget-plaid-credentials", "key": key, "optional": True}}}
             for key in ("BUDGET_ENABLED", "BUDGET_API_TOKEN", "BUDGET_TOKEN_ENCRYPTION_KEY", "PLAID_CLIENT_ID",
-                        "PLAID_SECRET", "PLAID_ENVIRONMENT", "PLAID_REDIRECT_URI")])
+                        "PLAID_SECRET", "PLAID_ENVIRONMENT", "PLAID_REDIRECT_URI",
+                        "TASTYTRADE_CLIENT_SECRET", "TASTYTRADE_REFRESH_TOKEN")])
         self.assertEqual(api["volumeMounts"], [{"name": "database-ca", "mountPath": "/etc/database", "readOnly": True}])
         self.assertEqual(pod["volumes"][0]["secret"]["items"], [{"key": "DB_SSL_ROOT_CERT", "path": "root.crt"}])
         self.assertNotIn("replicas", payload["spec"])

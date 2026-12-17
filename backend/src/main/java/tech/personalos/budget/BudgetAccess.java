@@ -28,7 +28,8 @@ class BudgetAccess implements WebMvcConfigurer {
             public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
                 if (!(handler instanceof HandlerMethod method)) return true;
                 boolean sessionRoute = method.getBeanType() == BudgetSessionController.class;
-                if (!sessionRoute && method.getBeanType() != BudgetController.class) return true;
+                if (!sessionRoute && method.getBeanType() != BudgetController.class && method.getBeanType() != NetWorthController.class)
+                    return true;
                 response.setHeader("Cache-Control", "no-store");
                 if (!settings.enabled()) return reject(response, 404);
 

@@ -4,6 +4,9 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
@@ -49,11 +52,13 @@ class BudgetDatabaseTest {
     @Autowired PlatformTransactionManager transactionManager;
     @Autowired PlaidService service;
     @MockitoBean PlaidClient client;
+    @MockitoBean TastytradeClient tastytrade;
     @LocalServerPort int port;
     final JsonMapper json=JsonMapper.builder().build();
 
     @BeforeEach
     void initialize() {
+        jdbc.update("DELETE FROM net_worth_accounts");
         jdbc.update("DELETE FROM budget_settlement_lines");
         jdbc.update("DELETE FROM budget_settlements");
         jdbc.update("DELETE FROM budget_plaid_link_flows");
@@ -68,6 +73,60 @@ class BudgetDatabaseTest {
                 {"accounts":[{"account_id":"account","name":"Checking","type":"depository",
                 "mask":"1234","balances":{"current":100.10,"available":null,"iso_currency_code":"USD"}}]}
                 """));
+    }
+
+    @Test
+    void netWorthCombinesUsdBalancesWithDatedManualValuationsAndProtectsOwnerAccess() throws Exception {
+        String path = "/net-worth";
+        assertEquals(401, requestHeaders("GET", path, Map.of(), null).statusCode());
+        var browser = browserHeaders();
+        assertEquals(403, requestHeaders("POST", path + "/accounts", Map.of("Cookie", browser.get("Cookie")), "{}").statusCode());
+        assertEquals("no-store", requestHeaders("GET", path, browser, null).headers().firstValue("Cache-Control").orElseThrow());
+        var today = LocalDate.now(ZoneOffset.UTC);
+        var earlier = today.minusMonths(2);
+        jdbc.update("INSERT INTO net_worth_accounts (environment,source,name,liability) VALUES ('production','MANUAL','Production only',false)");
+        when(client.call(eq("/accounts/get"), anyMap())).thenReturn(json.readTree("""
+                {"accounts":[
+                    {"account_id":"checking","name":"Chase Checking","type":"depository","balances":{"current":500.50,"iso_currency_code":"USD"}},
+                    {"account_id":"credit","name":"Chase Credit","type":"credit","balances":{"current":75.25,"iso_currency_code":"USD"}},
+                    {"account_id":"foreign","name":"Foreign wallet","type":"depository","balances":{"current":900,"iso_currency_code":"CAD"}}
+                ]}
+                """));
+        importPage("", "", "", "first");
+        String fidelity = call(201, "POST", path + "/accounts", "{\"name\":\"Fidelity Personal\",\"liability\":false}").path("id").asText();
+        String retirement = call(201, "POST", path + "/accounts", "{\"name\":\"Fidelity 401(k)\",\"liability\":false}").path("id").asText();
+        call(409, "POST", path + "/accounts", "{\"name\":\"fidelity personal\",\"liability\":false}");
+        String personalPath = path + "/accounts/" + fidelity;
+        call(204, "PUT", personalPath + "/valuation", "{\"date\":\"%s\",\"amount\":\"200.00\"}".formatted(today));
+        call(204, "PUT", personalPath + "/valuation", "{\"date\":\"%s\",\"amount\":\"100.00\"}".formatted(earlier));
+        call(204, "PUT", personalPath + "/valuation", "{\"date\":\"%s\",\"amount\":\"120.00\"}".formatted(earlier));
+        call(400, "PUT", personalPath + "/valuation", "{\"date\":\"%s\",\"amount\":\"10.001\"}".formatted(today));
+        call(400, "PUT", personalPath + "/valuation", "{\"date\":\"%s\",\"amount\":\"10\"}".formatted(today.plusDays(1)));
+        call(204, "PUT", path + "/accounts/" + retirement + "/valuation", "{\"date\":\"%s\",\"amount\":\"300\",\"note\":\"Statement\"}".formatted(today));
+        when(tastytrade.configured()).thenReturn(true);
+        when(tastytrade.balances()).thenReturn(List.of(new TastytradeClient.Balance("test-key", "Individual", "8844", new BigDecimal("1000.12"))));
+        call(204, "POST", path + "/tastytrade/refresh", null);
+        call(204, "POST", path + "/tastytrade/refresh", null);
+
+        var portfolio = call(200, "GET", path, null).path("portfolio");
+        assertEquals(5, portfolio.path("accounts").size());
+        assertEquals(2000.62, portfolio.path("assets").asDouble());
+        assertEquals(75.25, portfolio.path("liabilities").asDouble());
+        assertEquals(1925.37, portfolio.path("netWorth").asDouble());
+        var history = portfolio.path("history");
+        assertEquals(2, history.size());
+        assertEquals(earlier.toString(), history.get(0).path("date").asText());
+        assertEquals(120, history.get(0).path("value").asInt());
+        assertEquals(1925.37, history.get(1).path("value").asDouble());
+        assertFalse(portfolio.toString().contains("test-key"));
+        var checking = portfolio.path("accounts").get(0);
+        assertEquals("Chase Checking", checking.path("name").asText());
+        call(404, "PUT", path + "/accounts/" + checking.path("id").asText() + "/valuation",
+                "{\"date\":\"%s\",\"amount\":\"1\"}".formatted(today));
+        call(204, "PUT", personalPath + "/inclusion", "{\"included\":false}");
+        var excluded = call(200, "GET", path, null).path("portfolio");
+        assertEquals(1725.37, excluded.path("netWorth").asDouble());
+        assertEquals(1, excluded.path("history").size());
     }
 
     @Test

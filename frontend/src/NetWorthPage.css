@@ -1,0 +1,96 @@
+.budget-tool-link { color: #315e45; font-size: 13px; font-weight: 650; text-underline-offset: 3px; }
+.budget-tool-link:hover { text-decoration: underline; }
+.nw-page { display: grid; gap: 16px; }
+.nw-page .nw-toolbar { margin-bottom: 0; }
+.nw-toolbar h1 + p { margin-top: 7px; }
+.nw-toolbar .budget-actions .budget-secondary { padding: 9px 13px; }
+.nw-overview { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 16px; }
+.nw-total, .nw-trend, .nw-holdings { padding: clamp(16px, 2.5vw, 28px); }
+.nw-total {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  min-height: 250px;
+  border-radius: 12px;
+  background: #264638;
+  color: #f8fff3;
+}
+.nw-total h2 { font-size: 15px; font-weight: 650; color: #d9e9d7; }
+.nw-total-value {
+  display: block;
+  margin: 10px 0 6px;
+  font-size: clamp(30px, 4.3vw, 58px);
+  letter-spacing: -.055em;
+  line-height: 1.08;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.nw-total p, .nw-total dt { color: #d9e9d7; font-size: 13px; }
+.nw-total dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 20px 0 0;
+  padding-top: 16px;
+  border-top: 1px solid #ffffff38;
+}
+.nw-total dd { margin: 4px 0 0; font-size: clamp(16px, 2vw, 22px); font-weight: 700; overflow-wrap: anywhere; }
+.nw-panel-heading, .nw-chart-detail, .nw-connections {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  flex-wrap: wrap;
+}
+.nw-ranges, .nw-chart-detail > div, .nw-account-actions > div { display: flex; justify-content: end; gap: 6px; }
+.nw-ranges .budget-filter { padding-inline: 9px; min-width: 36px; }
+.nw-chart { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px; margin-top: 13px; }
+.nw-chart-values { display: flex; flex-direction: column; align-items: end; justify-content: space-between; height: 136px; padding-block: 5px; }
+.nw-chart-values, .nw-chart-dates { color: #526458; font-size: 11px; }
+.nw-chart-plot svg { display: block; width: 100%; height: 136px; overflow: visible; fill: #315e45; }
+.nw-grid-line { stroke: #e1e9de; }
+.nw-chart-area { fill: #e5efe2; }
+.nw-chart-line { fill: none; stroke: #38734f; stroke-width: 2; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.nw-chart-guide { stroke: #617c67; stroke-dasharray: 3 4; }
+.nw-chart-dates { display: flex; min-height: 16px; justify-content: space-between; }
+.nw-chart-detail { padding-top: 12px; margin-top: 8px; border-top: 1px solid #e1e9de; }
+.nw-chart-detail p { display: grid; gap: 2px; color: #526458; font-size: 12px; }
+.nw-chart-detail strong { color: #243b2f; font-size: 15px; }
+.nw-chart-detail .budget-secondary { min-width: 32px; }
+.nw-connections { justify-content: start; margin-top: 8px; }
+.nw-account-group { margin-top: 16px; }
+.nw-account-group h3 { margin: 0; font-size: 14px; color: #3a5641; }
+.nw-account-list { list-style: none; padding: 0; margin: 8px 0 0; }
+.nw-account {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 6px 12px;
+  border-top: 1px solid #e6ebe1;
+  padding-block: 11px;
+}
+.nw-account-name, .nw-account-source, .nw-account-actions { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.nw-account-source { justify-items: start; }
+.nw-account-actions { justify-items: end; text-align: end; font-variant-numeric: tabular-nums; }
+.nw-account-actions > div { flex-wrap: wrap; }
+.nw-account small { font-size: 11px; }
+.nw-source { padding: 3px 8px; background: #eaf0e7; color: #315e45; border-radius: 20px; font-size: 11px; }
+.nw-source-manual { background: #f4ebdd; color: #6e4c29; }
+.nw-source-tastytrade { background: #f0e9e7; color: #744c40; }
+.nw-empty { margin-top: 16px; }
+.nw-form .primary-button { justify-self: start; }
+
+@media (max-width: 740px) {
+  .nw-overview { grid-template-columns: 1fr; }
+  .nw-total { min-height: 195px; }
+}
+@media (max-width: 520px) {
+  .nw-account { grid-template-columns: minmax(0, 1fr) minmax(0, .8fr); }
+  .nw-account-source { grid-column: 1; grid-row: 2; }
+  .nw-account-actions { grid-column: 2; grid-row: 1 / span 2; }
+}
+@media (pointer: coarse) {
+  .nw-page button, .nw-page .budget-tool-link { min-height: 44px; }
+  .nw-page .budget-tool-link { display: inline-flex; align-items: center; }
+}

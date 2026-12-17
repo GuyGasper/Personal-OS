@@ -10,7 +10,8 @@ export default function App() {
   const path = window.location.pathname.replace(/\/$/, '');
   const running = path === '/running';
   const plaidReturn = path === '/budgeting/plaid/callback';
-  const budgeting = path === '/budgeting' || plaidReturn;
+  const netWorth = path === '/net-worth';
+  const budgeting = path === '/budgeting' || plaidReturn || netWorth;
   const home = !running && !budgeting;
 
   return (
@@ -20,7 +21,7 @@ export default function App() {
         {(running || budgeting) && <a className="header-link" href="/">Back to workspace <span aria-hidden="true">↗</span></a>}
       </header>
       <main>
-        {running ? <RunningPage /> : budgeting ? <BudgetPage plaidReturn={plaidReturn} /> : <>
+        {running ? <RunningPage /> : budgeting ? <BudgetPage plaidReturn={plaidReturn} netWorth={netWorth} /> : <>
           <h1 className="home-title">Your workspace</h1>
           <nav className="home-grid" aria-label="Workspace tools">
             {modules.map(module => <a className={`home-card home-${module.id}`} key={module.id} href={`/${module.id}`}

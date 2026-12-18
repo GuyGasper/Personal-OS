@@ -34,7 +34,19 @@ class NetWorthController {
         String name = body.name() == null ? "" : body.name().strip();
         if (name.isEmpty() || name.length() > 120 || name.indexOf('\0') >= 0 || body.liability() == null)
             throw invalid("Provide an account name and type.");
-        return new Created(repository.createManual(name, body.liability()));
+        return new Created(repository.createManual(name, body.liability(), accountEnding(body.lastFour())));
+    }
+
+    @PutMapping("/accounts/{id}/account-ending")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void updateAccountEnding(@PathVariable UUID id, @RequestBody AccountEnding body) {
+        repository.updateManualMask(id, accountEnding(body.lastFour()));
+    }
+
+    private static String accountEnding(String value) {
+        if (value == null || value.isBlank()) return null;
+        if (!value.matches("[0-9]{4}")) throw invalid("Enter exactly four digits or leave the account ending blank.");
+        return value;
     }
 
     @PutMapping("/accounts/{id}/valuation")
@@ -69,7 +81,8 @@ class NetWorthController {
     }
 
     record Dashboard(LocalDate today, boolean tastytradeConfigured, NetWorthRepository.Portfolio portfolio) {}
-    record ManualAccount(String name, Boolean liability) {}
+    record ManualAccount(String name, Boolean liability, String lastFour) {}
+    record AccountEnding(String lastFour) {}
     record Created(UUID id) {}
     record Valuation(LocalDate date, String amount, String note) {}
     record Inclusion(Boolean included) {}

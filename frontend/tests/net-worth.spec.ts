@@ -11,6 +11,7 @@ test('opens Net Worth from Budgeting and keeps separate dated Fidelity valuation
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await page.getByRole('link', { name: 'Net Worth' }).click();
   await expect(page.getByRole('heading', { name: 'Net Worth', exact: true })).toBeVisible();
+  await expect(page.getByText('Tastytrade setup required', { exact: true })).toBeVisible();
 
   const addAccount = page.getByRole('button', { name: 'Add account', exact: true });
   const suffix = `${isMobile ? 'mobile' : 'desktop'} ${testInfo.retry}`;
@@ -20,6 +21,7 @@ test('opens Net Worth from Budgeting and keeps separate dated Fidelity valuation
     await addAccount.click();
     const dialog = page.getByRole('dialog', { name: 'Add manual account' });
     await dialog.getByLabel('Account name').fill(name);
+    if (name === personal) await dialog.getByLabel('Account number last four digits (optional)').fill('0042');
     await dialog.getByRole('button', { name: 'Create account' }).click();
     await expect(dialog).toBeHidden();
     await expect(page.getByRole('listitem').filter({ hasText: name })).toContainText('No valuation yet');
@@ -41,11 +43,36 @@ test('opens Net Worth from Budgeting and keeps separate dated Fidelity valuation
   await dialog.getByRole('button', { name: 'Save valuation' }).click();
   await expect(page.getByRole('listitem').filter({ hasText: retirement })).toContainText('$8,000.00');
   await page.reload();
-  await expect(page.getByRole('listitem').filter({ hasText: personal })).toContainText('Account statement');
-  await expect(page.getByRole('listitem').filter({ hasText: retirement })).toContainText('$8,000.00');
+  const personalRow = page.getByRole('listitem').filter({ hasText: personal });
+  const retirementRow = page.getByRole('listitem').filter({ hasText: retirement });
+  await expect(personalRow).toContainText('Account statement');
+  await expect(personalRow).toContainText('··0042');
+  await expect(retirementRow).toContainText('$8,000.00');
+  await expect(retirementRow).not.toContainText('··');
+  await retirementRow.getByRole('button', { name: `Edit account ending for ${retirement}`, exact: true }).click();
+  const endingDialog = page.getByRole('dialog', { name: 'Edit account ending' });
+  await endingDialog.getByLabel('Account number last four digits (optional)').fill('0248');
+  await endingDialog.getByRole('button', { name: 'Save account ending' }).click();
+  await expect(retirementRow).toContainText('··0248');
+  await expect(retirementRow).toContainText('$8,000.00');
   await page.getByRole('button', { name: 'Previous valuation date' }).click();
   await expect(page.getByRole('button', { name: 'Next valuation date' })).toBeEnabled();
   await page.getByRole('button', { name: `Exclude ${personal}`, exact: true }).click();
-  await expect(page.getByRole('region', { name: 'Excluded from totals' })).toContainText(personal);
+  const showExcluded = page.getByRole('button', { name: 'Show excluded accounts', exact: true });
+  await expect(showExcluded).toHaveAttribute('aria-expanded', 'false');
+  await expect(personalRow).toHaveCount(0);
+  await page.getByRole('button', { name: 'Add valuation', exact: true }).click();
+  await expect(dialog.getByRole('option', { name: personal, exact: true })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+
+  await showExcluded.click();
+  const excluded = page.getByRole('region', { name: 'Excluded from totals' });
+  await expect(excluded).toContainText(personal);
+  await page.reload();
+  await expect(showExcluded).toBeVisible();
+  await expect(excluded).toHaveCount(0);
+  await showExcluded.click();
+  await excluded.getByRole('button', { name: `Include ${personal}`, exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Assets', exact: true })).toContainText(personal);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });

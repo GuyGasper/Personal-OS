@@ -115,8 +115,10 @@ export type NetWorthDashboard = {
     history: NetWorthPoint[]; tastytradeSyncedAt: string | null };
 };
 export const getNetWorth = (signal: AbortSignal) => budgetFetch<NetWorthDashboard>('/net-worth', { signal });
-export const createNetWorthAccount = (name: string, liability: boolean) =>
-  budgetPost<{ id: string }>('/net-worth/accounts', { name, liability });
+export const createNetWorthAccount = (name: string, liability: boolean, lastFour: string) =>
+  budgetPost<{ id: string }>('/net-worth/accounts', { name, liability, lastFour });
+export const saveNetWorthAccountEnding = (id: string, lastFour: string) =>
+  budgetWrite<void>('PUT', `/net-worth/accounts/${id}/account-ending`, { lastFour });
 export const saveNetWorthValuation = (id: string, valuation: { date: string; amount: string; note: string }) =>
   budgetWrite<void>('PUT', `/net-worth/accounts/${id}/valuation`, valuation);
 export const includeNetWorthAccount = (id: string, included: boolean) =>

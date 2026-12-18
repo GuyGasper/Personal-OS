@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import BudgetDialog, { useBudgetAction } from './BudgetDialog';
 import {
   BudgetHttpError, createNetWorthAccount, endBudgetSession, getNetWorth, includeNetWorthAccount,
-  refreshTastytradeBalances, saveNetWorthValuation,
+  refreshTastytradeBalances, saveNetWorthAccountEnding, saveNetWorthValuation,
   type BudgetSession, type NetWorthAccount, type NetWorthDashboard, type NetWorthPoint,
 } from './budget';
 import './NetWorthPage.css';
@@ -11,7 +11,9 @@ const usd = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD
 const shortUsd = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', notation: 'compact', maximumFractionDigits: 2 });
 const fullDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
 const shortDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
-const sourceNames = { PLAID: 'Plaid', TASTYTRADE: 'tastytrade', MANUAL: 'Manual' };
+const sourceNames = { PLAID: 'Plaid', TASTYTRADE: 'Tastytrade', MANUAL: 'Manual' };
+const accountName = (account: NetWorthAccount) =>
+  account.source === 'TASTYTRADE' && account.name === 'tastytrade' ? sourceNames.TASTYTRADE : account.name;
 const ranges = [{ months: 3, label: '3M' }, { months: 6, label: '6M' }, { months: 12, label: '1Y' }];
 const dateLabel = (date: string) => fullDate.format(new Date(date));
 const days = (date: string) => Date.parse(date) / 86_400_000;
@@ -88,11 +90,17 @@ function NetWorthChart({ history, today }: { history: NetWorthPoint[]; today: st
   </section>;
 }
 
-function AddAccount({ busy, onSave }: { busy: boolean; onSave: (name: string, liability: boolean) => void }) {
+function AccountEndingField({ value }: { value?: string | null }) {
+  return <label>Account number last four digits (optional)
+    <input name="lastFour" inputMode="numeric" autoComplete="off" pattern="[0-9]{4}" defaultValue={value ?? ''} />
+  </label>;
+}
+
+function AddAccount({ busy, onSave }: { busy: boolean; onSave: (name: string, liability: boolean, lastFour: string) => void }) {
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    onSave(String(form.get('name')).trim(), form.get('type') === 'liability');
+    onSave(String(form.get('name')).trim(), form.get('type') === 'liability', String(form.get('lastFour')));
   }
   return <form className="budget-fields nw-form" onSubmit={submit}>
     <label>Account name<input name="name" list="nw-account-examples" placeholder="e.g. Fidelity 401(k)" required maxLength={120} /></label>
@@ -100,7 +108,19 @@ function AddAccount({ busy, onSave }: { busy: boolean; onSave: (name: string, li
       {['Masterworks', 'Northwestern Mutual', 'Fidelity Personal', 'Fidelity 401(k)'].map(name => <option key={name} value={name} />)}
     </datalist>
     <label>Account type<select name="type"><option value="asset">Asset</option><option value="liability">Liability</option></select></label>
+    <AccountEndingField />
     <button className="primary-button" type="submit" disabled={busy}>Create account</button>
+  </form>;
+}
+
+function EditAccountEnding({ account, busy, onSave }: { account: NetWorthAccount; busy: boolean; onSave: (lastFour: string) => void }) {
+  return <form className="budget-fields nw-form" onSubmit={event => {
+    event.preventDefault();
+    onSave(String(new FormData(event.currentTarget).get('lastFour')));
+  }}>
+    <p>{account.name}</p>
+    <AccountEndingField value={account.mask} />
+    <button className="primary-button" type="submit" disabled={busy}>Save account ending</button>
   </form>;
 }
 
@@ -131,15 +151,16 @@ function ValuationForm({ accounts, id, today, busy, onSave }: {
   </form>;
 }
 
-function AccountGroup({ title, accounts, busy, onUpdate, onInclude }: {
-  title: string; accounts: NetWorthAccount[]; busy: boolean; onUpdate: (id: string) => void; onInclude: (account: NetWorthAccount) => void;
+function AccountGroup({ title, accounts, busy, onUpdate, onEditEnding, onInclude }: {
+  title: string; accounts: NetWorthAccount[]; busy: boolean; onUpdate: (id: string) => void;
+  onEditEnding: (account: NetWorthAccount) => void; onInclude: (account: NetWorthAccount) => void;
 }) {
   return <section className="nw-account-group" aria-label={title}>
     <h3>{title}</h3>
     <ul className="nw-account-list" aria-label={`${title} accounts`}>
       {accounts.map(account => <li key={account.id} className="nw-account">
         <div className="nw-account-name">
-          <strong>{account.name}{account.mask && <span className="budget-muted"> ··{account.mask}</span>}</strong>
+          <strong>{accountName(account)}{account.mask && <span className="budget-muted"> ··{account.mask}</span>}</strong>
           {account.source === 'TASTYTRADE' && <small className="budget-muted">Net liquidating value</small>}
           {account.note && <small className="budget-muted">{account.note}</small>}
         </div>
@@ -151,9 +172,13 @@ function AccountGroup({ title, accounts, busy, onUpdate, onInclude }: {
         <div className="nw-account-actions">
           <strong>{account.value === null ? '—' : usd.format(Math.abs(account.value))}</strong>
           <div>
-            {account.source === 'MANUAL' && <button type="button" className="budget-secondary" aria-label={`Update ${account.name}`}
-              onClick={() => onUpdate(account.id)}>Update</button>}
-            <button type="button" className="text-button" disabled={busy} aria-label={`${account.included ? 'Exclude' : 'Include'} ${account.name}`}
+            {account.source === 'MANUAL' && <>
+              <button type="button" className="budget-secondary" aria-label={`Update ${account.name}`}
+                onClick={() => onUpdate(account.id)}>Update</button>
+              <button type="button" className="text-button" aria-label={`Edit account ending for ${account.name}`}
+                onClick={() => onEditEnding(account)}>Edit ending</button>
+            </>}
+            <button type="button" className="text-button" disabled={busy} aria-label={`${account.included ? 'Exclude' : 'Include'} ${accountName(account)}`}
               onClick={() => onInclude(account)}>{account.included ? 'Exclude' : 'Include'}</button>
           </div>
         </div>
@@ -162,7 +187,8 @@ function AccountGroup({ title, accounts, busy, onUpdate, onInclude }: {
   </section>;
 }
 
-type Editor = { kind: 'account' } | { kind: 'valuation'; id?: string };
+type Editor = { kind: 'account' } | { kind: 'valuation'; id?: string } | { kind: 'ending'; account: NetWorthAccount };
+const editorTitles = { account: 'Add manual account', valuation: 'Add valuation', ending: 'Edit account ending' };
 
 export default function NetWorthPage({ session, onEnded }: { session: BudgetSession; onEnded: () => void }) {
   const [dashboard, setDashboard] = useState<NetWorthDashboard>();
@@ -170,8 +196,8 @@ export default function NetWorthPage({ session, onEnded }: { session: BudgetSess
   const [loadError, setLoadError] = useState(false);
   const [notice, setNotice] = useState('');
   const [editor, setEditor] = useState<Editor>();
+  const [showExcluded, setShowExcluded] = useState(false);
   const action = useBudgetAction(onEnded);
-  const manual = dashboard?.portfolio.accounts.filter(account => account.source === 'MANUAL') ?? [];
 
   useEffect(() => {
     const controller = new AbortController();
@@ -195,7 +221,10 @@ export default function NetWorthPage({ session, onEnded }: { session: BudgetSess
     refresh();
   }
   const portfolio = dashboard?.portfolio;
-  const included = portfolio?.accounts.filter(account => account.included) ?? [];
+  const accounts = portfolio?.accounts ?? [];
+  const included = accounts.filter(account => account.included);
+  const excluded = accounts.filter(account => !account.included);
+  const manual = (showExcluded ? accounts : included).filter(account => account.source === 'MANUAL');
   const isLiability = (account: NetWorthAccount) => account.value ? account.value < 0 : account.liability;
 
   return <div className="nw-page">
@@ -234,32 +263,44 @@ export default function NetWorthPage({ session, onEnded }: { session: BudgetSess
         <NetWorthChart history={portfolio.history} today={dashboard.today} />
       </div>
       <section className="budget-card nw-holdings" aria-labelledby="nw-holdings-heading">
-        <div className="nw-panel-heading"><h2 id="nw-holdings-heading">Accounts and holdings</h2></div>
+        <div className="nw-panel-heading">
+          <h2 id="nw-holdings-heading">Accounts and holdings</h2>
+          {excluded.length > 0 && <button type="button" className="budget-secondary" aria-expanded={showExcluded}
+            onClick={() => setShowExcluded(value => !value)}>{showExcluded ? 'Hide excluded accounts' : 'Show excluded accounts'}</button>}
+        </div>
         <div className="nw-connections">
           <a className="budget-tool-link" href="/budgeting#budget-connections-title">Sync Plaid in Budgeting ↗</a>
           {dashboard.tastytradeConfigured ? <button type="button" className="budget-secondary" disabled={action.busy}
             onClick={() => void action.run(async () => {
               await refreshTastytradeBalances();
-              saved('tastytrade refresh completed.');
-            })}>Refresh tastytrade</button> : <span className="budget-muted">tastytrade setup required</span>}
-          {portfolio.tastytradeSyncedAt && <span className="budget-muted">tastytrade last synced {dateLabel(portfolio.tastytradeSyncedAt)}</span>}
+              saved('Tastytrade refresh completed.');
+            })}>Refresh Tastytrade</button> : <span className="budget-muted">Tastytrade setup required</span>}
+          {portfolio.tastytradeSyncedAt && <span className="budget-muted">Tastytrade last synced {dateLabel(portfolio.tastytradeSyncedAt)}</span>}
         </div>
         {!portfolio.accounts.length && <p className="budget-muted nw-empty">Add a manual account to enter your first valuation.</p>}
+        {excluded.length > 0 && !included.length && !showExcluded && <p className="budget-muted nw-empty">No included accounts.</p>}
         {[{ title: 'Assets', accounts: included.filter(account => !isLiability(account)) },
           { title: 'Liabilities', accounts: included.filter(isLiability) },
-          { title: 'Excluded from totals', accounts: portfolio.accounts.filter(account => !account.included) }]
+          { title: 'Excluded from totals', accounts: showExcluded ? excluded : [] }]
           .filter(group => group.accounts.length > 0).map(group => <AccountGroup key={group.title} {...group} busy={action.busy}
-            onUpdate={id => setEditor({ kind: 'valuation', id })} onInclude={account => void action.run(async () => {
+            onUpdate={id => setEditor({ kind: 'valuation', id })} onEditEnding={account => setEditor({ kind: 'ending', account })}
+            onInclude={account => void action.run(async () => {
               await includeNetWorthAccount(account.id, !account.included);
-              saved(`${account.name} ${account.included ? 'excluded from' : 'included in'} your totals.`);
+              if (!account.included && excluded.length === 1) setShowExcluded(false);
+              saved(`${accountName(account)} ${account.included ? 'excluded from' : 'included in'} your totals.`);
             })} />)}
       </section>
-      {editor && <BudgetDialog title={editor.kind === 'account' ? 'Add manual account' : 'Add valuation'}
+      {editor && <BudgetDialog title={editorTitles[editor.kind]}
         busy={action.busy} error={action.error} onClose={() => setEditor(undefined)}>
-        {editor.kind === 'account' ? <AddAccount busy={action.busy} onSave={(name, liability) => void action.run(async () => {
-          await createNetWorthAccount(name, liability);
+        {editor.kind === 'account' && <AddAccount busy={action.busy} onSave={(name, liability, lastFour) => void action.run(async () => {
+          await createNetWorthAccount(name, liability, lastFour);
           saved(`${name} added. You can now record a valuation.`);
-        })} /> : <ValuationForm accounts={manual} id={editor.id} today={dashboard.today} busy={action.busy}
+        })} />}
+        {editor.kind === 'ending' && <EditAccountEnding account={editor.account} busy={action.busy} onSave={lastFour => void action.run(async () => {
+          await saveNetWorthAccountEnding(editor.account.id, lastFour);
+          saved(`${editor.account.name} account ending ${lastFour ? 'saved' : 'cleared'}.`);
+        })} />}
+        {editor.kind === 'valuation' && <ValuationForm accounts={manual} id={editor.id} today={dashboard.today} busy={action.busy}
           onSave={(account, valuation) => void action.run(async () => {
             await saveNetWorthValuation(account.id, valuation);
             saved(`${account.name} valuation saved for ${dateLabel(valuation.date)}.`);

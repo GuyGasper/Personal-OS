@@ -76,6 +76,28 @@ class BudgetDatabaseTest {
     }
 
     @Test
+    void netWorthAcceptsOptionalManualAccountEndingsAndProtectsProviderMasks() throws Exception {
+        String path = "/net-worth";
+        call(400, "POST", path + "/accounts", "{\"name\":\"Fidelity\",\"liability\":false,\"lastFour\":\"123456789\"}");
+        String id = call(201, "POST", path + "/accounts", "{\"name\":\"Fidelity\",\"liability\":false,\"lastFour\":\"0042\"}")
+                .path("id").asText();
+        assertEquals("0042", call(200, "GET", path, null).path("portfolio").path("accounts").get(0).path("mask").asText());
+
+        String ending = path + "/accounts/" + id + "/account-ending";
+        call(400, "PUT", ending, "{\"lastFour\":\"12AB\"}");
+        call(204, "PUT", ending, "{\"lastFour\":\"0481\"}");
+        assertEquals("0481", call(200, "GET", path, null).path("portfolio").path("accounts").get(0).path("mask").asText());
+        call(204, "PUT", ending, "{\"lastFour\":\"\"}");
+        assertTrue(call(200, "GET", path, null).path("portfolio").path("accounts").get(0).path("mask").isNull());
+
+        importPage("", "", "", "first");
+        var bankAccount = call(200, "GET", path, null).path("portfolio").path("accounts").get(0);
+        assertEquals("PLAID", bankAccount.path("source").asText());
+        assertEquals("1234", bankAccount.path("mask").asText());
+        call(404, "PUT", path + "/accounts/" + bankAccount.path("id").asText() + "/account-ending", "{\"lastFour\":\"9999\"}");
+    }
+
+    @Test
     void netWorthCombinesUsdBalancesWithDatedManualValuationsAndProtectsOwnerAccess() throws Exception {
         String path = "/net-worth";
         assertEquals(401, requestHeaders("GET", path, Map.of(), null).statusCode());

@@ -83,13 +83,18 @@ class NetWorthRepository {
         return new Portfolio(assets, liabilities, assets.subtract(liabilities), accounts, points, tastytradeSyncedAt);
     }
 
-    UUID createManual(String name, boolean liability) {
+    UUID createManual(String name, boolean liability, String mask) {
         var ids = jdbc.query("""
-                INSERT INTO net_worth_accounts (environment, source, name, liability) VALUES (?, 'MANUAL', ?, ?)
+                INSERT INTO net_worth_accounts (environment, source, name, liability, mask) VALUES (?, 'MANUAL', ?, ?, ?)
                 ON CONFLICT DO NOTHING RETURNING id
-                """, (r, index) -> r.getObject("id", UUID.class), environment, name, liability);
+                """, (r, index) -> r.getObject("id", UUID.class), environment, name, liability, mask);
         if (ids.isEmpty()) throw new ResponseStatusException(HttpStatus.CONFLICT, "A manual account already has this name.");
         return ids.getFirst();
+    }
+
+    void updateManualMask(UUID id, String mask) {
+        requireAccount(jdbc.update("UPDATE net_worth_accounts SET mask=? WHERE id=? AND environment=? AND source='MANUAL'",
+                mask, id, environment));
     }
 
     void saveManual(UUID id, LocalDate date, BigDecimal amount, String note) {

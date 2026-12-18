@@ -5,10 +5,13 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.math.BigDecimal;
+import java.sql.Timestamp;
+import java.time.Instant;
 import java.time.LocalDate;
-import java.time.ZoneOffset;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -58,6 +61,7 @@ class BudgetDatabaseTest {
 
     @BeforeEach
     void initialize() {
+        jdbc.update("DELETE FROM net_worth_preferences");
         jdbc.update("DELETE FROM net_worth_accounts");
         jdbc.update("DELETE FROM budget_settlement_lines");
         jdbc.update("DELETE FROM budget_settlements");
@@ -131,13 +135,42 @@ class BudgetDatabaseTest {
     }
 
     @Test
+    void netWorthCanStartHistoryAtTodaysFullBalanceWithoutDeletingValuations() throws Exception {
+        String path = "/net-worth";
+        LocalDate today = NetWorthRepository.ownerDate(Instant.now());
+        LocalDate yesterday = today.minusDays(1);
+        String id = call(201, "POST", path + "/accounts", "{\"name\":\"Portfolio\",\"liability\":false}").path("id").asText();
+        call(204, "PUT", path + "/accounts/" + id + "/valuation", "{\"date\":\"%s\",\"amount\":\"100\"}".formatted(yesterday));
+        Instant lateToday = today.atTime(21, 0).atZone(ZoneId.of("America/Chicago")).toInstant();
+        // A previously accepted UTC date can be tomorrow in the owner's local time zone.
+        jdbc.update("INSERT INTO net_worth_balances (account_id,balance_date,signed_value,recorded_at) VALUES (?,?,?,?)",
+                UUID.fromString(id), today.plusDays(1), new BigDecimal("150.00"), Timestamp.from(lateToday));
+        importPage("", "", "", "first");
+
+        var initial = call(200, "GET", path, null).path("portfolio");
+        assertEquals(2, initial.path("history").size());
+        assertEquals(yesterday.toString(), initial.path("history").get(0).path("date").asText());
+        assertEquals(today.toString(), initial.path("history").get(1).path("date").asText());
+        call(204, "PUT", path + "/history/start", "{\"date\":\"%s\"}".formatted(today));
+        var reset = call(200, "GET", path, null).path("portfolio");
+        assertEquals(today.toString(), reset.path("historyStart").asText());
+        assertEquals(1, reset.path("history").size());
+        assertEquals(today.toString(), reset.path("history").get(0).path("date").asText());
+        assertEquals(250.10, reset.path("history").get(0).path("value").asDouble());
+        assertEquals(initial.path("netWorth"), reset.path("netWorth"));
+        assertEquals(2, jdbc.queryForObject("SELECT count(*) FROM net_worth_balances WHERE account_id=?", Integer.class, UUID.fromString(id)));
+        call(204, "PUT", path + "/history/start", "{\"date\":null}");
+        assertEquals(initial.path("history"), call(200, "GET", path, null).path("portfolio").path("history"));
+    }
+
+    @Test
     void netWorthCombinesUsdBalancesWithDatedManualValuationsAndProtectsOwnerAccess() throws Exception {
         String path = "/net-worth";
         assertEquals(401, requestHeaders("GET", path, Map.of(), null).statusCode());
         var browser = browserHeaders();
         assertEquals(403, requestHeaders("POST", path + "/accounts", Map.of("Cookie", browser.get("Cookie")), "{}").statusCode());
         assertEquals("no-store", requestHeaders("GET", path, browser, null).headers().firstValue("Cache-Control").orElseThrow());
-        var today = LocalDate.now(ZoneOffset.UTC);
+        var today = NetWorthRepository.ownerDate(Instant.now());
         var earlier = today.minusMonths(2);
         jdbc.update("INSERT INTO net_worth_accounts (environment,source,name,liability) VALUES ('production','MANUAL','Production only',false)");
         when(client.call(eq("/accounts/get"), anyMap())).thenReturn(json.readTree("""

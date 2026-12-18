@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
@@ -19,6 +20,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 @Repository
 class NetWorthRepository {
+    private static final ZoneId OWNER_ZONE = ZoneId.of("America/Chicago");
     private final JdbcTemplate jdbc;
     private final String environment;
 
@@ -28,7 +30,10 @@ class NetWorthRepository {
     }
 
     Portfolio portfolio(LocalDate today) {
+        LocalDate historyStart = jdbc.query("SELECT history_start FROM net_worth_preferences WHERE environment=?",
+                (r, row) -> r.getObject(1, LocalDate.class), environment).stream().findFirst().orElse(null);
         LocalDate start = today.minusYears(1);
+        if (historyStart != null && historyStart.isAfter(start)) start = historyStart;
         var accounts = new ArrayList<Account>();
         NavigableMap<LocalDate, BigDecimal> changes = new TreeMap<>();
         // One read of account metadata and balances keeps totals and history on the same database snapshot.
@@ -47,9 +52,12 @@ class NetWorthRepository {
                 ORDER BY lower(COALESCE(a.display_name, a.name)), a.id, b.balance_date
                 """, (r, index) -> {
             var date = r.getObject("balance_date", LocalDate.class);
+            String source = r.getString("source");
+            Instant recordedAt = date == null ? null : r.getTimestamp("recorded_at").toInstant();
+            if (recordedAt != null && !"MANUAL".equals(source)) date = ownerDate(recordedAt);
             return new Account(r.getObject("id", UUID.class), r.getString("name"), r.getString("mask"),
-                    r.getString("source"), r.getBoolean("liability"), r.getBoolean("included"), date,
-                    r.getBigDecimal("signed_value"), date == null ? null : r.getTimestamp("recorded_at").toInstant(),
+                    source, r.getBoolean("liability"), r.getBoolean("included"), date,
+                    r.getBigDecimal("signed_value"), recordedAt,
                     r.getString("note"));
         }, start, start, environment);
 
@@ -57,7 +65,10 @@ class NetWorthRepository {
         for (Account row : rows) {
             boolean sameAccount = previous != null && row.id().equals(previous.id());
             if (row.included() && row.date() != null) {
-                LocalDate day = row.date().isBefore(start) ? start : row.date();
+                // Older clients used UTC for manual entry defaults, so an entry could be dated a day after it was captured locally.
+                LocalDate observed = ownerDate(row.recordedAt());
+                LocalDate valuationDay = row.date().isAfter(observed) ? observed : row.date();
+                LocalDate day = valuationDay.isBefore(start) ? start : valuationDay;
                 BigDecimal prior = sameAccount ? previous.value() : BigDecimal.ZERO;
                 changes.merge(day, row.value().subtract(prior), BigDecimal::add);
             }
@@ -81,7 +92,20 @@ class NetWorthRepository {
         }
         Instant tastytradeSyncedAt = accounts.stream().filter(a -> "TASTYTRADE".equals(a.source()))
                 .map(Account::recordedAt).filter(java.util.Objects::nonNull).max(Instant::compareTo).orElse(null);
-        return new Portfolio(assets, liabilities, assets.subtract(liabilities), accounts, points, tastytradeSyncedAt);
+        return new Portfolio(assets, liabilities, assets.subtract(liabilities), accounts, points, tastytradeSyncedAt, historyStart);
+    }
+
+    static LocalDate ownerDate(Instant time) { return LocalDate.ofInstant(time, OWNER_ZONE); }
+
+    void setHistoryStart(LocalDate date) {
+        if (date == null) {
+            jdbc.update("DELETE FROM net_worth_preferences WHERE environment=?", environment);
+            return;
+        }
+        jdbc.update("""
+                INSERT INTO net_worth_preferences (environment,history_start) VALUES (?,?)
+                ON CONFLICT (environment) DO UPDATE SET history_start=excluded.history_start
+                """, environment, date);
     }
 
     UUID createManual(String name, boolean liability, String mask) {
@@ -176,5 +200,5 @@ class NetWorthRepository {
                    LocalDate date, BigDecimal value, Instant recordedAt, String note) {}
     record Point(LocalDate date, BigDecimal value) {}
     record Portfolio(BigDecimal assets, BigDecimal liabilities, BigDecimal netWorth, List<Account> accounts,
-                     List<Point> history, Instant tastytradeSyncedAt) {}
+                     List<Point> history, Instant tastytradeSyncedAt, LocalDate historyStart) {}
 }

@@ -3,7 +3,6 @@ package tech.personalos.budget;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.ZoneOffset;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -24,8 +23,16 @@ class NetWorthController {
 
     @GetMapping
     Dashboard dashboard() {
-        LocalDate today = LocalDate.now(ZoneOffset.UTC);
+        LocalDate today = NetWorthRepository.ownerDate(Instant.now());
         return new Dashboard(today, tastytrade.configured(), repository.portfolio(today));
+    }
+
+    @PutMapping("/history/start")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void setHistoryStart(@RequestBody HistoryStart body) {
+        if (body.date() != null && (body.date().getYear() < 1900 || body.date().isAfter(NetWorthRepository.ownerDate(Instant.now()))))
+            throw invalid("Choose a history start date on or before today.");
+        repository.setHistoryStart(body.date());
     }
 
     @PostMapping("/accounts")
@@ -63,7 +70,7 @@ class NetWorthController {
     @PutMapping("/accounts/{id}/valuation")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void valuation(@PathVariable UUID id, @RequestBody Valuation body) {
-        if (body.date() == null || body.date().getYear() < 1900 || body.date().isAfter(LocalDate.now(ZoneOffset.UTC)))
+        if (body.date() == null || body.date().getYear() < 1900 || body.date().isAfter(NetWorthRepository.ownerDate(Instant.now())))
             throw invalid("Choose a valuation date on or before today.");
         if (body.amount() == null || !body.amount().matches("[0-9]{1,15}(\\.[0-9]{1,2})?"))
             throw invalid("Enter a valid USD amount with up to two decimal places.");
@@ -92,6 +99,7 @@ class NetWorthController {
     }
 
     record Dashboard(LocalDate today, boolean tastytradeConfigured, NetWorthRepository.Portfolio portfolio) {}
+    record HistoryStart(LocalDate date) {}
     record ManualAccount(String name, Boolean liability, String lastFour) {}
     record AccountName(String name) {}
     record AccountEnding(String lastFour) {}

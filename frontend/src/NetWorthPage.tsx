@@ -11,6 +11,7 @@ const usd = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD
 const shortUsd = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', notation: 'compact', maximumFractionDigits: 2 });
 const fullDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
 const shortDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
+const syncDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 const sourceNames = { PLAID: 'Plaid', TASTYTRADE: 'Tastytrade', MANUAL: 'Manual' };
 const accountName = (account: NetWorthAccount) =>
   account.source === 'TASTYTRADE' && account.name === 'tastytrade' ? sourceNames.TASTYTRADE : account.name;
@@ -292,7 +293,7 @@ export default function NetWorthPage({ session, onEnded }: { session: BudgetSess
               await refreshTastytradeBalances();
               saved('Tastytrade refresh completed.');
             })}>Refresh Tastytrade</button> : <span className="budget-muted">Tastytrade setup required</span>}
-          {portfolio.tastytradeSyncedAt && <span className="budget-muted">Tastytrade last synced {dateLabel(portfolio.tastytradeSyncedAt)}</span>}
+          {portfolio.tastytradeSyncedAt && <span className="budget-muted">Tastytrade last synced {syncDate.format(new Date(portfolio.tastytradeSyncedAt))}</span>}
         </div>
         {!portfolio.accounts.length && <p className="budget-muted nw-empty">Add a manual account to enter your first valuation.</p>}
         {excluded.length > 0 && !included.length && !showExcluded && <p className="budget-muted nw-empty">No included accounts.</p>}

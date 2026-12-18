@@ -112,7 +112,7 @@ export type NetWorthPoint = { date: string; value: number };
 export type NetWorthDashboard = {
   today: string; tastytradeConfigured: boolean;
   portfolio: { assets: number; liabilities: number; netWorth: number; accounts: NetWorthAccount[];
-    history: NetWorthPoint[]; tastytradeSyncedAt: string | null };
+    history: NetWorthPoint[]; tastytradeSyncedAt: string | null; historyStart: string | null };
 };
 export const getNetWorth = (signal: AbortSignal) => budgetFetch<NetWorthDashboard>('/net-worth', { signal });
 export const createNetWorthAccount = (name: string, liability: boolean, lastFour: string) =>

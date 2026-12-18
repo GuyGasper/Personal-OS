@@ -166,10 +166,15 @@ function AccountGroup({ title, accounts, busy, onUpdate, onEditEnding, onRename,
   onEditEnding: (account: NetWorthAccount) => void; onRename: (account: NetWorthAccount) => void;
   onInclude: (account: NetWorthAccount) => void;
 }) {
+  const sortedAccounts = [...accounts].sort((a, b) => {
+    const aAmount = a.value === null ? -1 : Math.abs(a.value);
+    const bAmount = b.value === null ? -1 : Math.abs(b.value);
+    return bAmount - aAmount;
+  });
   return <section className="nw-account-group" aria-label={title}>
     <h3>{title}</h3>
     <ul className="nw-account-list" aria-label={`${title} accounts`}>
-      {accounts.map(account => <li key={account.id} className="nw-account">
+      {sortedAccounts.map(account => <li key={account.id} className="nw-account">
         <div className="nw-account-name">
           <strong>{accountName(account)}{account.mask && <span className="budget-muted"> ··{account.mask}</span>}</strong>
           {account.note && <small className="budget-muted">{account.note}</small>}

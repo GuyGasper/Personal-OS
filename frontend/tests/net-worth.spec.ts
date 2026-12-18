@@ -2,6 +2,31 @@ import { expect, test } from '@playwright/test';
 
 test.use({ timezoneId: 'America/Chicago' });
 
+test('sorts holdings by the magnitude of each latest captured balance', async ({ page }) => {
+  await page.route('https://fonts.googleapis.com/**', route => route.abort());
+  await page.route('**/api/budget/session', route => route.fulfill({ json: { environment: 'sandbox' } }));
+  const fixture = [
+    { name: 'A small checking', value: 120, liability: false, date: '2026-12-17' },
+    { name: 'B portfolio', value: 550, liability: false, date: '2026-12-08' },
+    { name: 'C unvalued investment', value: null, liability: false, date: null },
+    { name: 'D zero-balance wallet', value: 0, liability: false, date: '2026-12-17' },
+    { name: 'E small credit card', value: -50, liability: true, date: '2026-12-17' },
+    { name: 'F large loan', value: -500, liability: true, date: '2026-12-09' },
+    { name: 'G unvalued debt', value: null, liability: true, date: null },
+  ];
+  await page.route('**/api/budget/net-worth', route => route.fulfill({ json: {
+    today: '2026-12-17', tastytradeConfigured: false,
+    portfolio: { assets: 670, liabilities: 550, netWorth: 120, history: [{ date: '2026-12-17', value: 120 }], tastytradeSyncedAt: null,
+      accounts: fixture.map((account, index) => ({ ...account, id: `fixture-${index}`, source: 'MANUAL',
+        included: true, mask: null, recordedAt: null, note: null })) },
+  } }));
+  await page.goto('/net-worth');
+  const assets = page.getByRole('list', { name: 'Assets accounts' }).getByRole('listitem');
+  const liabilities = page.getByRole('list', { name: 'Liabilities accounts' }).getByRole('listitem');
+  await expect(assets).toContainText(['B portfolio', 'A small checking', 'D zero-balance wallet', 'C unvalued investment']);
+  await expect(liabilities).toContainText(['F large loan', 'E small credit card', 'G unvalued debt']);
+});
+
 test('opens Net Worth from Budgeting and keeps separate dated Fidelity valuations', async ({ page, baseURL, isMobile }, testInfo) => {
   const token = process.env.PLAYWRIGHT_BUDGET_TEST_TOKEN;
   test.skip(!token || !baseURL || new URL(baseURL).hostname !== '127.0.0.1', 'Requires an isolated budgeting test stack');

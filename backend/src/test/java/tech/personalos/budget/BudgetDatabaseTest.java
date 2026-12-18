@@ -98,6 +98,39 @@ class BudgetDatabaseTest {
     }
 
     @Test
+    void netWorthKeepsCustomAccountNamesAcrossProviderRefreshes() throws Exception {
+        String path = "/net-worth";
+        importPage("", "", "", "first");
+        when(tastytrade.configured()).thenReturn(true);
+        when(tastytrade.balances()).thenReturn(List.of(new TastytradeClient.Balance("brokerage-key", "Brokerage", "9988", new BigDecimal("200.00"))));
+        call(204, "POST", path + "/tastytrade/refresh", null);
+        String manual = call(201, "POST", path + "/accounts", "{\"name\":\"Investment\",\"liability\":false}").path("id").asText();
+        String other = call(201, "POST", path + "/accounts", "{\"name\":\"Other\",\"liability\":false}").path("id").asText();
+        var accounts = call(200, "GET", path, null).path("portfolio").path("accounts");
+        String brokerage = accounts.get(0).path("id").asText();
+        String bank = accounts.get(1).path("id").asText();
+        assertEquals("TASTYTRADE", accounts.get(0).path("source").asText());
+        assertEquals("PLAID", accounts.get(1).path("source").asText());
+
+        call(204, "PUT", path + "/accounts/" + brokerage + "/name", "{\"name\":\"My Brokerage\"}");
+        call(204, "PUT", path + "/accounts/" + bank + "/name", "{\"name\":\"My Checking\"}");
+        call(204, "PUT", path + "/accounts/" + manual + "/name", "{\"name\":\"My Investment\"}");
+        call(400, "PUT", path + "/accounts/" + bank + "/name", "{\"name\":\"  \"}");
+        call(409, "PUT", path + "/accounts/" + other + "/name", "{\"name\":\"my investment\"}");
+        importPage("", "", "", "second");
+        when(tastytrade.balances()).thenReturn(List.of(new TastytradeClient.Balance("brokerage-key", "Updated provider name", "9988", new BigDecimal("250.00"))));
+        call(204, "POST", path + "/tastytrade/refresh", null);
+        var updated = call(200, "GET", path, null).path("portfolio");
+        var holdings = updated.path("accounts");
+        assertEquals("My Brokerage", holdings.get(0).path("name").asText());
+        assertEquals(brokerage, holdings.get(0).path("id").asText());
+        assertEquals("My Checking", holdings.get(1).path("name").asText());
+        assertEquals("1234", holdings.get(1).path("mask").asText());
+        assertEquals("My Investment", holdings.get(2).path("name").asText());
+        assertEquals(350.10, updated.path("netWorth").asDouble());
+    }
+
+    @Test
     void netWorthCombinesUsdBalancesWithDatedManualValuationsAndProtectsOwnerAccess() throws Exception {
         String path = "/net-worth";
         assertEquals(401, requestHeaders("GET", path, Map.of(), null).statusCode());

@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import BudgetDialog, { useBudgetAction } from './BudgetDialog';
 import {
   BudgetHttpError, createNetWorthAccount, endBudgetSession, getNetWorth, includeNetWorthAccount,
-  refreshTastytradeBalances, saveNetWorthAccountEnding, saveNetWorthValuation,
+  refreshTastytradeBalances, renameNetWorthAccount, saveNetWorthAccountEnding, saveNetWorthValuation,
   type BudgetSession, type NetWorthAccount, type NetWorthDashboard, type NetWorthPoint,
 } from './budget';
 import './NetWorthPage.css';
@@ -124,6 +124,16 @@ function EditAccountEnding({ account, busy, onSave }: { account: NetWorthAccount
   </form>;
 }
 
+function RenameAccount({ account, busy, onSave }: { account: NetWorthAccount; busy: boolean; onSave: (name: string) => void }) {
+  return <form className="budget-fields nw-form" onSubmit={event => {
+    event.preventDefault();
+    onSave(String(new FormData(event.currentTarget).get('name')).trim());
+  }}>
+    <label>Account name<input name="name" defaultValue={accountName(account)} required maxLength={120} /></label>
+    <button className="primary-button" type="submit" disabled={busy}>Save name</button>
+  </form>;
+}
+
 function ValuationForm({ accounts, id, today, busy, onSave }: {
   accounts: NetWorthAccount[]; id?: string; today: string; busy: boolean;
   onSave: (account: NetWorthAccount, valuation: { date: string; amount: string; note: string }) => void;
@@ -151,9 +161,10 @@ function ValuationForm({ accounts, id, today, busy, onSave }: {
   </form>;
 }
 
-function AccountGroup({ title, accounts, busy, onUpdate, onEditEnding, onInclude }: {
+function AccountGroup({ title, accounts, busy, onUpdate, onEditEnding, onRename, onInclude }: {
   title: string; accounts: NetWorthAccount[]; busy: boolean; onUpdate: (id: string) => void;
-  onEditEnding: (account: NetWorthAccount) => void; onInclude: (account: NetWorthAccount) => void;
+  onEditEnding: (account: NetWorthAccount) => void; onRename: (account: NetWorthAccount) => void;
+  onInclude: (account: NetWorthAccount) => void;
 }) {
   return <section className="nw-account-group" aria-label={title}>
     <h3>{title}</h3>
@@ -161,7 +172,6 @@ function AccountGroup({ title, accounts, busy, onUpdate, onEditEnding, onInclude
       {accounts.map(account => <li key={account.id} className="nw-account">
         <div className="nw-account-name">
           <strong>{accountName(account)}{account.mask && <span className="budget-muted"> ··{account.mask}</span>}</strong>
-          {account.source === 'TASTYTRADE' && <small className="budget-muted">Net liquidating value</small>}
           {account.note && <small className="budget-muted">{account.note}</small>}
         </div>
         <div className="nw-account-source">
@@ -178,6 +188,8 @@ function AccountGroup({ title, accounts, busy, onUpdate, onEditEnding, onInclude
               <button type="button" className="text-button" aria-label={`Edit account ending for ${account.name}`}
                 onClick={() => onEditEnding(account)}>Edit ending</button>
             </>}
+            <button type="button" className="text-button" aria-label={`Rename ${accountName(account)}`}
+              onClick={() => onRename(account)}>Rename</button>
             <button type="button" className="text-button" disabled={busy} aria-label={`${account.included ? 'Exclude' : 'Include'} ${accountName(account)}`}
               onClick={() => onInclude(account)}>{account.included ? 'Exclude' : 'Include'}</button>
           </div>
@@ -187,8 +199,8 @@ function AccountGroup({ title, accounts, busy, onUpdate, onEditEnding, onInclude
   </section>;
 }
 
-type Editor = { kind: 'account' } | { kind: 'valuation'; id?: string } | { kind: 'ending'; account: NetWorthAccount };
-const editorTitles = { account: 'Add manual account', valuation: 'Add valuation', ending: 'Edit account ending' };
+type Editor = { kind: 'account' } | { kind: 'valuation'; id?: string } | { kind: 'ending' | 'rename'; account: NetWorthAccount };
+const editorTitles = { account: 'Add manual account', valuation: 'Add valuation', ending: 'Edit account ending', rename: 'Rename account' };
 
 export default function NetWorthPage({ session, onEnded }: { session: BudgetSession; onEnded: () => void }) {
   const [dashboard, setDashboard] = useState<NetWorthDashboard>();
@@ -284,6 +296,7 @@ export default function NetWorthPage({ session, onEnded }: { session: BudgetSess
           { title: 'Excluded from totals', accounts: showExcluded ? excluded : [] }]
           .filter(group => group.accounts.length > 0).map(group => <AccountGroup key={group.title} {...group} busy={action.busy}
             onUpdate={id => setEditor({ kind: 'valuation', id })} onEditEnding={account => setEditor({ kind: 'ending', account })}
+            onRename={account => setEditor({ kind: 'rename', account })}
             onInclude={account => void action.run(async () => {
               await includeNetWorthAccount(account.id, !account.included);
               if (!account.included && excluded.length === 1) setShowExcluded(false);
@@ -299,6 +312,10 @@ export default function NetWorthPage({ session, onEnded }: { session: BudgetSess
         {editor.kind === 'ending' && <EditAccountEnding account={editor.account} busy={action.busy} onSave={lastFour => void action.run(async () => {
           await saveNetWorthAccountEnding(editor.account.id, lastFour);
           saved(`${editor.account.name} account ending ${lastFour ? 'saved' : 'cleared'}.`);
+        })} />}
+        {editor.kind === 'rename' && <RenameAccount account={editor.account} busy={action.busy} onSave={name => void action.run(async () => {
+          await renameNetWorthAccount(editor.account.id, name);
+          saved(`${name} renamed.`);
         })} />}
         {editor.kind === 'valuation' && <ValuationForm accounts={manual} id={editor.id} today={dashboard.today} busy={action.busy}
           onSave={(account, valuation) => void action.run(async () => {

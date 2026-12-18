@@ -119,6 +119,8 @@ export const createNetWorthAccount = (name: string, liability: boolean, lastFour
   budgetPost<{ id: string }>('/net-worth/accounts', { name, liability, lastFour });
 export const saveNetWorthAccountEnding = (id: string, lastFour: string) =>
   budgetWrite<void>('PUT', `/net-worth/accounts/${id}/account-ending`, { lastFour });
+export const renameNetWorthAccount = (id: string, name: string) =>
+  budgetWrite<void>('PUT', `/net-worth/accounts/${id}/name`, { name });
 export const saveNetWorthValuation = (id: string, valuation: { date: string; amount: string; note: string }) =>
   budgetWrite<void>('PUT', `/net-worth/accounts/${id}/valuation`, valuation);
 export const includeNetWorthAccount = (id: string, included: boolean) =>

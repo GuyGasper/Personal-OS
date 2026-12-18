@@ -31,10 +31,21 @@ class NetWorthController {
     @PostMapping("/accounts")
     @ResponseStatus(HttpStatus.CREATED)
     Created createAccount(@RequestBody ManualAccount body) {
-        String name = body.name() == null ? "" : body.name().strip();
-        if (name.isEmpty() || name.length() > 120 || name.indexOf('\0') >= 0 || body.liability() == null)
-            throw invalid("Provide an account name and type.");
+        String name = accountName(body.name());
+        if (body.liability() == null) throw invalid("Provide an account type.");
         return new Created(repository.createManual(name, body.liability(), accountEnding(body.lastFour())));
+    }
+
+    @PutMapping("/accounts/{id}/name")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void renameAccount(@PathVariable UUID id, @RequestBody AccountName body) {
+        repository.renameAccount(id, accountName(body.name()));
+    }
+
+    private static String accountName(String value) {
+        String name = value == null ? "" : value.strip();
+        if (name.isEmpty() || name.length() > 120 || name.indexOf('\0') >= 0) throw invalid("Provide an account name.");
+        return name;
     }
 
     @PutMapping("/accounts/{id}/account-ending")
@@ -82,6 +93,7 @@ class NetWorthController {
 
     record Dashboard(LocalDate today, boolean tastytradeConfigured, NetWorthRepository.Portfolio portfolio) {}
     record ManualAccount(String name, Boolean liability, String lastFour) {}
+    record AccountName(String name) {}
     record AccountEnding(String lastFour) {}
     record Created(UUID id) {}
     record Valuation(LocalDate date, String amount, String note) {}

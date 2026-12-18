@@ -74,5 +74,16 @@ test('opens Net Worth from Budgeting and keeps separate dated Fidelity valuation
   await showExcluded.click();
   await excluded.getByRole('button', { name: `Include ${personal}`, exact: true }).click();
   await expect(page.getByRole('region', { name: 'Assets', exact: true })).toContainText(personal);
+  await personalRow.getByRole('button', { name: `Rename ${personal}`, exact: true }).click();
+  const renameDialog = page.getByRole('dialog', { name: 'Rename account' });
+  const renamed = `Personal Brokerage ${suffix}`;
+  await renameDialog.getByRole('textbox', { name: 'Account name' }).fill(renamed);
+  await renameDialog.getByRole('button', { name: 'Save name', exact: true }).click();
+  const renamedRow = page.getByRole('listitem').filter({ hasText: renamed });
+  await expect(renamedRow).toContainText('··0042');
+  await expect(renamedRow).toContainText('$1,234.56');
+  await page.reload();
+  await expect(renamedRow).toContainText('$1,234.56');
+  await expect(personalRow).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });

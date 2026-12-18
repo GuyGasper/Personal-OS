@@ -11,6 +11,7 @@ import java.util.NavigableMap;
 import java.util.TreeMap;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
@@ -32,7 +33,7 @@ class NetWorthRepository {
         NavigableMap<LocalDate, BigDecimal> changes = new TreeMap<>();
         // One read of account metadata and balances keeps totals and history on the same database snapshot.
         var rows = jdbc.query("""
-                SELECT a.id, a.name, a.mask, a.source, a.liability, a.included,
+                SELECT a.id, COALESCE(a.display_name, a.name) AS name, a.mask, a.source, a.liability, a.included,
                        b.balance_date, b.signed_value, b.recorded_at, b.note
                 FROM net_worth_accounts a
                 LEFT JOIN LATERAL (
@@ -43,7 +44,7 @@ class NetWorthRepository {
                      WHERE account_id=a.id AND balance_date>=?)
                 ) b ON true
                 WHERE a.environment=?
-                ORDER BY lower(a.name), a.id, b.balance_date
+                ORDER BY lower(COALESCE(a.display_name, a.name)), a.id, b.balance_date
                 """, (r, index) -> {
             var date = r.getObject("balance_date", LocalDate.class);
             return new Account(r.getObject("id", UUID.class), r.getString("name"), r.getString("mask"),
@@ -95,6 +96,19 @@ class NetWorthRepository {
     void updateManualMask(UUID id, String mask) {
         requireAccount(jdbc.update("UPDATE net_worth_accounts SET mask=? WHERE id=? AND environment=? AND source='MANUAL'",
                 mask, id, environment));
+    }
+
+    void renameAccount(UUID id, String name) {
+        try {
+            requireAccount(jdbc.update("""
+                    UPDATE net_worth_accounts SET
+                        name=CASE WHEN source='MANUAL' THEN ? ELSE name END,
+                        display_name=CASE WHEN source='MANUAL' THEN NULL ELSE ? END
+                    WHERE id=? AND environment=?
+                    """, name, name, id, environment));
+        } catch (DuplicateKeyException failure) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "A manual account already has this name.");
+        }
     }
 
     void saveManual(UUID id, LocalDate date, BigDecimal amount, String note) {
